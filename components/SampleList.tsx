@@ -464,7 +464,7 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                 </div>
 
                                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
-                                    <div className="lg:col-span-2 space-y-10">
+                                    <div className={`${(isAdmin || user?.email === 'ohad126@gmail.com') ? 'lg:col-span-2' : 'lg:col-span-3'} space-y-10`}>
                                         <div>
                                             <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
                                                 <ClipboardList className="w-4 h-4" />
@@ -759,33 +759,34 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                         </div>
                                      </div>
 
-                                    {/* Audit Trail (Right Col) */}
-                                    <div>
-                                        {/* ... existing audit trail code ... */}
-                                        <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
-                                            <Activity className="w-4 h-4" />
-                                            יומן פעולות (Audit Trail)
-                                        </h4>
-                                        <div className="relative pr-4 border-r border-slate-100 mr-2 space-y-8 py-2">
-                                            {selectedDetailedSample.history?.length > 0 ? (
-                                                selectedDetailedSample.history.map((event, idx) => (
-                                                    <div key={event.id} className="relative">
-                                                        <div className="absolute top-0 right-[-21px] w-4 h-4 rounded-full bg-white border-4 border-blue-500 z-10"></div>
-                                                        <div className="animate-slide-in">
-                                                            <p className="text-[10px] font-black text-blue-500 uppercase leading-none mb-1">{event.type}</p>
-                                                            <p className="text-sm font-bold text-slate-800 mb-1">{event.description}</p>
-                                                            <div className="flex items-center gap-4 text-[10px] text-slate-400">
-                                                                <span className="font-bold">{new Date(event.timestamp).toLocaleString('he-IL')}</span>
-                                                                <span className="bg-slate-100 px-2 py-0.5 rounded-md font-bold">{event.user}</span>
+                                    {/* Audit Trail (Right Col) - Admins Only */}
+                                    {(isAdmin || user?.email === 'ohad126@gmail.com') && (
+                                        <div>
+                                            <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
+                                                <Activity className="w-4 h-4" />
+                                                יומן פעולות (Audit Trail)
+                                            </h4>
+                                            <div className="relative pr-4 border-r border-slate-100 mr-2 space-y-8 py-2">
+                                                {selectedDetailedSample.history?.length > 0 ? (
+                                                    selectedDetailedSample.history.map((event, idx) => (
+                                                        <div key={event.id} className="relative">
+                                                            <div className="absolute top-0 right-[-21px] w-4 h-4 rounded-full bg-white border-4 border-blue-500 z-10"></div>
+                                                            <div className="animate-slide-in">
+                                                                <p className="text-[10px] font-black text-blue-500 uppercase leading-none mb-1">{event.type}</p>
+                                                                <p className="text-sm font-bold text-slate-800 mb-1">{event.description}</p>
+                                                                <div className="flex items-center gap-4 text-[10px] text-slate-400">
+                                                                    <span className="font-bold">{new Date(event.timestamp).toLocaleString('he-IL')}</span>
+                                                                    <span className="bg-slate-100 px-2 py-0.5 rounded-md font-bold">{event.user}</span>
+                                                                </div>
                                                             </div>
                                                         </div>
-                                                    </div>
-                                                ))
-                                            ) : (
-                                                <p className="text-slate-400 text-sm italic">טרם תועדו פעולות במערכת החדשה</p>
-                                            )}
+                                                    ))
+                                                ) : (
+                                                    <p className="text-slate-400 text-sm italic">טרם תועדו פעולות במערכת החדשה</p>
+                                                )}
+                                            </div>
                                         </div>
-                                    </div>
+                                    )}
                                 </div>
                             </div>
                         </div>
