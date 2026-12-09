@@ -1,0 +1,293 @@
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { ChevronDown, Search, Edit3, X, Check, List } from 'lucide-react';
+import { BAR_ILAN_ACTIVE_INGREDIENTS } from '../utils/labs';
+
+interface BarIlanMaterialSelectProps {
+  value: string;
+  onChange: (material: string) => void;
+  isManualMode: boolean;
+  onManualModeChange: (manual: boolean) => void;
+  onPendingInputChange?: (hasUnconfirmedSearch: boolean) => void;
+}
+
+export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
+  value,
+  onChange,
+  isManualMode,
+  onManualModeChange,
+  onPendingInputChange,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const containerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const manualInputRef = useRef<HTMLInputElement>(null);
+
+  const filteredOptions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [...BAR_ILAN_ACTIVE_INGREDIENTS];
+    return BAR_ILAN_ACTIVE_INGREDIENTS.filter((item) =>
+      item.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
+  // Reset internal search query when external value is cleared or updated
+  useEffect(() => {
+    if (!isOpen) {
+      setSearchQuery('');
+      onPendingInputChange?.(false);
+    }
+  }, [value, isOpen]);
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        if (isOpen) {
+          // If the user typed an exact case-insensitive match to a preset without clicking, snap to it
+          const q = searchQuery.trim();
+          if (q) {
+            const exactMatch = BAR_ILAN_ACTIVE_INGREDIENTS.find(
+              (item) => item.toLowerCase() === q.toLowerCase()
+            );
+            if (exactMatch) {
+              onChange(exactMatch);
+              setSearchQuery('');
+              onPendingInputChange?.(false);
+            }
+          }
+          setIsOpen(false);
+        }
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen, searchQuery, onChange, onPendingInputChange]);
+
+  const handleSelectOption = (option: string) => {
+    onChange(option);
+    setSearchQuery('');
+    onPendingInputChange?.(false);
+    setIsOpen(false);
+  };
+
+  const handleActivateManualMode = () => {
+    const typedText = searchQuery.trim();
+    setIsOpen(false);
+    setSearchQuery('');
+    onPendingInputChange?.(false);
+    onManualModeChange(true);
+    // Preserve typed search query if user started typing a non-list material, otherwise clear preset
+    if (typedText && !(BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(typedText)) {
+      onChange(typedText);
+    } else if ((BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(value)) {
+      onChange('');
+    }
+    setTimeout(() => {
+      manualInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleSwitchBackToList = () => {
+    onManualModeChange(false);
+    if (!(BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(value)) {
+      onChange('');
+    }
+    setSearchQuery('');
+    onPendingInputChange?.(false);
+    setIsOpen(true);
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 0);
+  };
+
+  if (isManualMode) {
+    return (
+      <div className="space-y-1.5" ref={containerRef}>
+        <div className="relative">
+          <input
+            ref={manualInputRef}
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            className="input-clean bg-amber-50/40 border-amber-300 focus:border-amber-500 pl-8"
+            placeholder="הקלד שם חומר פעיל..."
+            data-testid="bar-ilan-manual-material-input"
+          />
+          {value && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                manualInputRef.current?.focus();
+              }}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+              title="נקה שדה"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center justify-between px-1">
+          <span className="text-[10px] font-bold text-amber-700 flex items-center gap-1">
+            <Edit3 className="w-3 h-3" />
+            הזנת חומר ידנית
+          </span>
+          <button
+            type="button"
+            onClick={handleSwitchBackToList}
+            className="text-[10px] font-bold text-blue-600 hover:text-blue-800 underline flex items-center gap-1"
+          >
+            <List className="w-3 h-3" />
+            בחירה מהרשימה
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const displayInputValue = isOpen ? searchQuery : value;
+
+  return (
+    <div className="relative" ref={containerRef}>
+      <div className="relative">
+        <input
+          ref={searchInputRef}
+          type="text"
+          value={displayInputValue}
+          onFocus={() => {
+            setSearchQuery('');
+            setIsOpen(true);
+          }}
+          onClick={() => {
+            if (!isOpen) {
+              setSearchQuery('');
+              setIsOpen(true);
+            }
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setSearchQuery(next);
+            if (!isOpen) setIsOpen(true);
+            const exact = BAR_ILAN_ACTIVE_INGREDIENTS.find(
+              (item) => item.toLowerCase() === next.trim().toLowerCase()
+            );
+            onPendingInputChange?.(Boolean(next.trim()) && !exact);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setIsOpen(false);
+              setSearchQuery('');
+              onPendingInputChange?.(false);
+            } else if (e.key === 'Enter' && isOpen) {
+              e.preventDefault();
+              if (filteredOptions.length === 1) {
+                handleSelectOption(filteredOptions[0]);
+              }
+            }
+          }}
+          placeholder={value ? value : 'חפש או בחר חומר פעיל...'}
+          dir={displayInputValue || value ? 'ltr' : 'rtl'}
+          className={`input-clean bg-slate-50 pl-14 ${
+            displayInputValue || value ? 'text-left font-semibold' : 'text-right'
+          } ${
+            isOpen && value && !searchQuery ? 'placeholder:text-slate-800 placeholder:font-semibold' : ''
+          }`}
+          data-testid="bar-ilan-searchable-material-input"
+        />
+
+        <div className="absolute left-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          {value && !isOpen && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChange('');
+                setSearchQuery('');
+                onPendingInputChange?.(false);
+              }}
+              className="p-0.5 text-slate-400 hover:text-slate-600 rounded"
+              title="נקה בחירה"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (isOpen) {
+                setIsOpen(false);
+                setSearchQuery('');
+                onPendingInputChange?.(false);
+              } else {
+                setSearchQuery('');
+                setIsOpen(true);
+                searchInputRef.current?.focus();
+              }
+            }}
+            className="p-0.5 text-slate-400 hover:text-blue-600 rounded"
+            title="פתח רשימת חומרים"
+          >
+            {isOpen ? (
+              <Search className="w-4 h-4 text-blue-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {isOpen && (
+        <div
+          className="absolute right-0 left-0 mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-xl z-40 overflow-hidden animate-fade-in"
+          data-testid="bar-ilan-material-dropdown"
+        >
+          <div className="max-h-52 overflow-y-auto divide-y divide-slate-50">
+            {filteredOptions.length > 0 ? (
+              filteredOptions.map((option) => {
+                const isSelected = value === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => handleSelectOption(option)}
+                    dir="ltr"
+                    className={`w-full px-3.5 py-2.5 text-left text-xs font-bold flex items-center justify-between transition-colors ${
+                      isSelected
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{option}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                  </button>
+                );
+              })
+            ) : (
+              <div className="px-3.5 py-3 text-xs text-slate-400 text-center font-medium">
+                לא נמצא חומר תואם ברשימה הקבועה
+              </div>
+            )}
+          </div>
+
+          {/* Explicit Manual Entry Option */}
+          <div className="border-t border-slate-200 bg-slate-50/90 p-1.5">
+            <button
+              type="button"
+              onClick={handleActivateManualMode}
+              data-testid="bar-ilan-manual-option-btn"
+              className="w-full px-3 py-2 rounded-xl text-xs font-black text-indigo-700 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition-all flex items-center justify-center gap-2"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>הזנת חומר ידנית</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

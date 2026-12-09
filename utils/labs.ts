@@ -1,6 +1,27 @@
 export const LAB_BAR_ILAN = 'בר אילן - יריב בן נעים' as const;
 export const LAB_EDEN = 'תחנת עדן - נדב ניצן' as const;
 
+/**
+ * Fixed active-ingredient presets exclusively for Yariv Ben-Naim's lab (Bar-Ilan).
+ * Manual entries are stored on the individual test only and never mutate this list.
+ */
+export const BAR_ILAN_ACTIVE_INGREDIENTS = [
+  'Azoxystrobin',
+  'Bupirimate',
+  'Boscalid + pyraclostrobin',
+  'Carbendazim',
+  'Metrafenone',
+  'Flutianil',
+  'Solfur W.P',
+  'Polyoxin',
+  'Penoconozole',
+] as const;
+
+export function isBarIlanPresetMaterial(material?: string | null): boolean {
+  if (!material) return false;
+  return (BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(material.trim());
+}
+
 export const KNOWN_LABS = [LAB_BAR_ILAN, LAB_EDEN] as const;
 export type LabIdentifier = (typeof KNOWN_LABS)[number];
 

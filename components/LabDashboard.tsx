@@ -20,10 +20,12 @@ import {
   LabIdentifier,
   formatLabDisplayName,
   getLabQueryVariants,
+  isBarIlanPresetMaterial,
   isKnownLab,
   isSameLab,
   normalizeLabName
 } from '../utils/labs';
+import { BarIlanMaterialSelect } from './BarIlanMaterialSelect';
 import {
   Beaker,
   FlaskConical,
@@ -161,7 +163,14 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     category: ResistanceCategory.S
   });
   const [editingTestId, setEditingTestId] = useState<string | null>(null);
+  const [isManualMaterialMode, setIsManualMaterialMode] = useState(false);
+  const [hasUnconfirmedMaterialSearch, setHasUnconfirmedMaterialSearch] = useState(false);
   const [labStatus, setLabStatus] = useState<'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי'>('פעילה');
+
+  const isBarIlanSelectedSample = useMemo(
+    () => (selectedSample ? isSameLab(selectedSample.lab, LAB_BAR_ILAN) : false),
+    [selectedSample?.lab]
+  );
 
   // Field Trials State
   const [fieldTrials, setFieldTrials] = useState<FieldTrialTest[]>([]);
@@ -288,6 +297,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
       setFieldTrials([]);
     }
     setEditingTestId(null);
+    setIsManualMaterialMode(false);
+    setHasUnconfirmedMaterialSearch(false);
     setNewTest({ material: '', dosage: '', category: ResistanceCategory.S });
 
     setEditingTrialId(null);
@@ -412,7 +423,15 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   };
 
   const addSensitivityTest = () => {
-    if (!newTest.material || !newTest.dosage) return;
+    if (isBarIlanSelectedSample && !isManualMaterialMode && hasUnconfirmedMaterialSearch) {
+      setActionError('יש לבחור חומר פעיל מתוך הרשימה, או לבחור באפשרות „הזנת חומר ידנית”.');
+      return;
+    }
+
+    const trimmedMaterial = (newTest.material || '').trim();
+    const trimmedDosage = (newTest.dosage || '').trim();
+    if (!trimmedMaterial || !trimmedDosage) return;
+    setActionError(null);
 
     if (editingTestId) {
       setSensitivityTests((prev) =>
@@ -420,8 +439,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
           t.id === editingTestId
             ? {
                 ...t,
-                material: newTest.material!,
-                dosage: newTest.dosage!,
+                material: trimmedMaterial,
+                dosage: trimmedDosage,
                 category: newTest.category!,
                 notes: newTest.notes,
                 user: t.user || actorDisplayName,
@@ -434,8 +453,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     } else {
       const testToAdd: SensitivityTest = {
         id: Date.now().toString(),
-        material: newTest.material!,
-        dosage: newTest.dosage!,
+        material: trimmedMaterial,
+        dosage: trimmedDosage,
         category: newTest.category || ResistanceCategory.S,
         date: new Date().toISOString(),
         user: actorDisplayName,
@@ -445,11 +464,21 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
       setSensitivityTests((prev) => [testToAdd, ...prev]);
     }
     setNewTest({ material: '', dosage: '', category: ResistanceCategory.S, notes: '' });
+    setIsManualMaterialMode(false);
+    setHasUnconfirmedMaterialSearch(false);
   };
 
   const editTest = (test: SensitivityTest) => {
     setNewTest(test);
     setEditingTestId(test.id);
+    setHasUnconfirmedMaterialSearch(false);
+    if (isBarIlanSelectedSample) {
+      // If the existing test stores a material outside the fixed preset list, open in manual mode
+      // so the saved material is displayed and preserved without forcing replacement.
+      setIsManualMaterialMode(!isBarIlanPresetMaterial(test.material));
+    } else {
+      setIsManualMaterialMode(false);
+    }
   };
 
   const removeSensitivityTest = (id: string) => {
@@ -457,6 +486,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
       setSensitivityTests((prev) => prev.filter((t) => t.id !== id));
       if (editingTestId === id) {
         setEditingTestId(null);
+        setIsManualMaterialMode(false);
+        setHasUnconfirmedMaterialSearch(false);
         setNewTest({ material: '', dosage: '', category: ResistanceCategory.S });
       }
     }
@@ -1225,7 +1256,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
 
                     {/* Add/Edit Form */}
                     <div
-                      className={`grid grid-cols-1 md:grid-cols-12 gap-4 mb-8 bg-white p-6 rounded-2xl border ${
+                      className={`grid grid-cols-1 md:grid-cols-12 gap-4 items-start mb-8 bg-white p-6 rounded-2xl border ${
                         editingTestId
                           ? 'border-amber-200 shadow-md ring-4 ring-amber-50'
                           : 'border-slate-100'
@@ -1235,15 +1266,25 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                         <label className="text-xs font-bold text-slate-500 mr-1">
                           חומר פעיל
                         </label>
-                        <input
-                          type="text"
-                          value={newTest.material}
-                          onChange={(e) =>
-                            setNewTest({ ...newTest, material: e.target.value })
-                          }
-                          className="input-clean bg-slate-50"
-                          placeholder="שם החומר"
-                        />
+                        {isBarIlanSelectedSample ? (
+                          <BarIlanMaterialSelect
+                            value={newTest.material || ''}
+                            onChange={(val) => setNewTest({ ...newTest, material: val })}
+                            isManualMode={isManualMaterialMode}
+                            onManualModeChange={setIsManualMaterialMode}
+                            onPendingInputChange={setHasUnconfirmedMaterialSearch}
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            value={newTest.material}
+                            onChange={(e) =>
+                              setNewTest({ ...newTest, material: e.target.value })
+                            }
+                            className="input-clean bg-slate-50"
+                            placeholder="שם החומר"
+                          />
+                        )}
                       </div>
                       <div className="md:col-span-2 space-y-2">
                         <label className="text-xs font-bold text-slate-500 mr-1">
@@ -1294,7 +1335,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           placeholder="אופציונלי"
                         />
                       </div>
-                      <div className="md:col-span-2 self-end">
+                      <div className="md:col-span-2 md:pt-6">
                         <button
                           type="button"
                           onClick={addSensitivityTest}
@@ -1321,6 +1362,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                             type="button"
                             onClick={() => {
                               setEditingTestId(null);
+                              setIsManualMaterialMode(false);
+                              setHasUnconfirmedMaterialSearch(false);
                               setNewTest({
                                 material: '',
                                 dosage: '',
