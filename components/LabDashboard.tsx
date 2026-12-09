@@ -1403,7 +1403,11 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           : 'border-slate-100'
                       }`}
                     >
-                      <div className="md:col-span-3 space-y-2">
+                      <div
+                        className={`${
+                          isBarIlanSelectedSample ? 'md:col-span-7' : 'md:col-span-3'
+                        } space-y-2`}
+                      >
                         <label className="text-xs font-bold text-slate-500 mr-1">
                           חומר פעיל
                         </label>
@@ -1432,33 +1436,40 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           />
                         )}
                       </div>
-                      <div className="md:col-span-2 space-y-1.5">
+                      <div
+                        className={`${
+                          isBarIlanSelectedSample ? 'md:col-span-5' : 'md:col-span-2'
+                        } space-y-2`}
+                      >
                         <label className="text-xs font-bold text-slate-500 mr-1">
                           {isBarIlanSelectedSample ? 'מינון' : 'מינון (PPM)'}
                         </label>
                         {isBarIlanSelectedSample ? (
-                          <>
-                            <div className="relative flex items-center">
+                          <div className="space-y-1.5">
+                            <div
+                              dir="ltr"
+                              className="flex items-stretch w-full rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100 overflow-hidden transition-all"
+                            >
                               <input
                                 type="text"
                                 inputMode="decimal"
                                 value={newTest.dosage || ''}
                                 onChange={(e) => handleDosageInputChange(e.target.value)}
                                 dir="ltr"
-                                className="input-clean bg-slate-50 pl-12 text-left font-bold"
+                                className="flex-1 min-w-0 bg-transparent py-3 px-3.5 text-sm text-left font-black text-slate-800 outline-none placeholder:text-slate-400"
                                 placeholder="0"
                                 data-testid="bar-ilan-dosage-input"
                               />
                               <span
                                 dir="ltr"
-                                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-500 bg-slate-200/80 px-1.5 py-0.5 rounded pointer-events-none select-none"
+                                className="px-3.5 flex items-center bg-slate-100 border-l border-slate-200 text-xs font-black text-slate-500 select-none shrink-0"
                               >
                                 PPM
                               </span>
                             </div>
                             {dosageSource === 'auto_default' && (newTest.dosage || '').trim() && (
                               <p
-                                className="text-[10px] font-bold text-blue-600 pr-1 leading-tight"
+                                className="text-[11px] font-bold text-blue-600 pr-1 leading-tight"
                                 data-testid="bar-ilan-default-dosage-caption"
                               >
                                 מינון ברירת מחדל — ניתן לעריכה
@@ -1479,12 +1490,12 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                                       setPendingDosageConflict(null);
                                     }
                                   }}
-                                  className="text-[10px] font-bold text-slate-500 hover:text-blue-600 underline pr-1 leading-tight text-right block"
+                                  className="text-[11px] font-bold text-slate-500 hover:text-blue-600 underline pr-1 leading-tight text-right block"
                                 >
                                   החל ברירת מחדל ({getBarIlanDefaultDosage(newTest.material)} PPM)
                                 </button>
                               )}
-                          </>
+                          </div>
                         ) : (
                           <input
                             type="text"
@@ -1497,7 +1508,11 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           />
                         )}
                       </div>
-                      <div className="md:col-span-3 space-y-2">
+                      <div
+                        className={`${
+                          isBarIlanSelectedSample ? 'md:col-span-4' : 'md:col-span-3'
+                        } space-y-2`}
+                      >
                         <label className="text-xs font-bold text-slate-500 mr-1">
                           תגובת התבדיד
                         </label>
@@ -1518,7 +1533,11 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           ))}
                         </select>
                       </div>
-                      <div className="md:col-span-2 space-y-2">
+                      <div
+                        className={`${
+                          isBarIlanSelectedSample ? 'md:col-span-5' : 'md:col-span-2'
+                        } space-y-2`}
+                      >
                         <label className="text-xs font-bold text-slate-500 mr-1">
                           הערות
                         </label>
@@ -1529,10 +1548,18 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                             setNewTest({ ...newTest, notes: e.target.value })
                           }
                           className="input-clean bg-slate-50"
-                          placeholder="אופציונלי"
+                          placeholder={
+                            isBarIlanSelectedSample
+                              ? 'הערות (אופציונלי)...'
+                              : 'אופציונלי'
+                          }
                         />
                       </div>
-                      <div className="md:col-span-2 md:pt-6">
+                      <div
+                        className={`${
+                          isBarIlanSelectedSample ? 'md:col-span-3' : 'md:col-span-2'
+                        } md:pt-6`}
+                      >
                         <button
                           type="button"
                           onClick={addSensitivityTest}
@@ -1670,17 +1697,21 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                             className="flex flex-col md:flex-row md:items-center justify-between bg-white border border-slate-100 p-4 rounded-xl shadow-sm hover:border-blue-200 transition-all group gap-4"
                           >
                             <div className="flex flex-wrap gap-4 md:gap-6 items-center flex-1">
-                              <div className="flex flex-col min-w-[100px] md:min-w-[120px]">
+                              <div className="flex flex-col min-w-[140px] md:min-w-[180px] max-w-full">
                                 <span className="text-[10px] font-bold text-slate-400">
                                   חומר
                                 </span>
-                                <span className="text-sm font-black">{test.material}</span>
+                                <span dir="auto" className="text-sm font-black break-words text-right">
+                                  {test.material}
+                                </span>
                               </div>
-                              <div className="flex flex-col min-w-[60px] md:min-w-[80px]">
+                              <div className="flex flex-col min-w-[70px] md:min-w-[90px]">
                                 <span className="text-[10px] font-bold text-slate-400">
                                   מינון
                                 </span>
-                                <span className="text-sm font-bold">{test.dosage}</span>
+                                <span dir="ltr" className="text-sm font-bold text-right">
+                                  {test.dosage} {isBarIlanSelectedSample && !String(test.dosage).toUpperCase().includes('PPM') ? 'PPM' : ''}
+                                </span>
                               </div>
                               <div className="flex flex-col min-w-[100px] md:min-w-[140px]">
                                 <span className="text-[10px] font-bold text-slate-400">
