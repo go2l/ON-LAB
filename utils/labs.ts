@@ -17,9 +17,35 @@ export const BAR_ILAN_ACTIVE_INGREDIENTS = [
   'Penoconozole',
 ] as const;
 
-export function isBarIlanPresetMaterial(material?: string | null): boolean {
+export type BarIlanPresetMaterial = (typeof BAR_ILAN_ACTIVE_INGREDIENTS)[number];
+
+/**
+ * Immutable default dosages (in PPM) for Yariv Ben-Naim's lab (Bar-Ilan) preset materials.
+ */
+export const BAR_ILAN_DEFAULT_DOSAGES_PPM: Readonly<Record<BarIlanPresetMaterial, string>> = Object.freeze({
+  Azoxystrobin: '500',
+  Bupirimate: '2000',
+  'Boscalid + pyraclostrobin': '500',
+  Carbendazim: '1000',
+  Metrafenone: '670',
+  Flutianil: '200',
+  'Solfur W.P': '5000',
+  Polyoxin: '250',
+  Penoconozole: '1000',
+});
+
+export function isBarIlanPresetMaterial(material?: string | null): material is BarIlanPresetMaterial {
   if (!material) return false;
   return (BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(material.trim());
+}
+
+export function getBarIlanDefaultDosage(material?: string | null): string | null {
+  if (!material) return null;
+  const trimmed = material.trim();
+  if (isBarIlanPresetMaterial(trimmed)) {
+    return BAR_ILAN_DEFAULT_DOSAGES_PPM[trimmed];
+  }
+  return null;
 }
 
 export const KNOWN_LABS = [LAB_BAR_ILAN, LAB_EDEN] as const;

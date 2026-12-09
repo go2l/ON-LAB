@@ -19,6 +19,7 @@ import {
   LAB_OPTIONS_LIST,
   LabIdentifier,
   formatLabDisplayName,
+  getBarIlanDefaultDosage,
   getLabQueryVariants,
   isBarIlanPresetMaterial,
   isKnownLab,
@@ -165,6 +166,21 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   const [editingTestId, setEditingTestId] = useState<string | null>(null);
   const [isManualMaterialMode, setIsManualMaterialMode] = useState(false);
   const [hasUnconfirmedMaterialSearch, setHasUnconfirmedMaterialSearch] = useState(false);
+  const [dosageSource, setDosageSource] = useState<'empty' | 'auto_default' | 'manual_or_existing'>('empty');
+  const [pendingDosageConflict, setPendingDosageConflict] = useState<
+    | {
+        type: 'switch_preset';
+        targetMaterial: string;
+        currentDosage: string;
+        newDefaultDosage: string;
+      }
+    | {
+        type: 'switch_to_manual_material';
+        previousMaterial: string;
+        currentDosage: string;
+      }
+    | null
+  >(null);
   const [labStatus, setLabStatus] = useState<'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי'>('פעילה');
 
   const isBarIlanSelectedSample = useMemo(
@@ -299,6 +315,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     setEditingTestId(null);
     setIsManualMaterialMode(false);
     setHasUnconfirmedMaterialSearch(false);
+    setDosageSource('empty');
+    setPendingDosageConflict(null);
     setNewTest({ material: '', dosage: '', category: ResistanceCategory.S });
 
     setEditingTrialId(null);
@@ -422,9 +440,126 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     }
   };
 
+  const handleSelectBarIlanPreset = (nextMaterial: string) => {
+    const prevMaterial = (newTest.material || '').trim();
+    const currentDosage = (newTest.dosage || '').trim();
+    const defaultDosage = getBarIlanDefaultDosage(nextMaterial) || '';
+
+    setIsManualMaterialMode(false);
+
+    // Selecting the exact same material already active should not prompt a conflict
+    if (prevMaterial === nextMaterial && currentDosage) {
+      return;
+    }
+
+    // Empty or still automatic default -> apply the new material's default dosage automatically
+    if (!currentDosage || dosageSource === 'empty' || dosageSource === 'auto_default') {
+      setNewTest((prev) => ({
+        ...prev,
+        material: nextMaterial,
+        dosage: defaultDosage
+      }));
+      setDosageSource(defaultDosage ? 'auto_default' : 'empty');
+      setPendingDosageConflict(null);
+      return;
+    }
+
+    // Dosage was manually edited (or loaded from an existing saved test):
+    // Do NOT silently overwrite it — ask the user whether to keep it or apply the new default.
+    setNewTest((prev) => ({
+      ...prev,
+      material: nextMaterial
+    }));
+    setPendingDosageConflict({
+      type: 'switch_preset',
+      targetMaterial: nextMaterial,
+      currentDosage,
+      newDefaultDosage: defaultDosage
+    });
+  };
+
+  const handleActivateBarIlanManualMode = (initialManualText: string) => {
+    const prevMaterial = (newTest.material || '').trim();
+    const currentDosage = (newTest.dosage || '').trim();
+
+    setIsManualMaterialMode(true);
+
+    if (!currentDosage || dosageSource === 'empty') {
+      setNewTest((prev) => ({
+        ...prev,
+        material: initialManualText,
+        dosage: ''
+      }));
+      setDosageSource('empty');
+      setPendingDosageConflict(null);
+      return;
+    }
+
+    // If the previous dosage came automatically from a preset material, clear it so no automatic
+    // dosage from the previous material remains on a manual material entry.
+    if (dosageSource === 'auto_default') {
+      setNewTest((prev) => ({
+        ...prev,
+        material: initialManualText,
+        dosage: ''
+      }));
+      setDosageSource('empty');
+      setPendingDosageConflict(null);
+      return;
+    }
+
+    // If the dosage was manually entered / from an existing test, require explicit confirmation
+    // before keeping it on the new manual material.
+    setNewTest((prev) => ({
+      ...prev,
+      material: initialManualText
+    }));
+    setPendingDosageConflict({
+      type: 'switch_to_manual_material',
+      previousMaterial: prevMaterial || 'החומר הקודם',
+      currentDosage
+    });
+  };
+
+  const handleSwitchBackToBarIlanList = () => {
+    setIsManualMaterialMode(false);
+    setPendingDosageConflict(null);
+    setNewTest((prev) => ({
+      ...prev,
+      material: isBarIlanPresetMaterial(prev.material) ? prev.material : ''
+    }));
+  };
+
+  const handleClearBarIlanPreset = () => {
+    setPendingDosageConflict(null);
+    if (dosageSource === 'auto_default') {
+      setNewTest((prev) => ({ ...prev, material: '', dosage: '' }));
+      setDosageSource('empty');
+    } else {
+      setNewTest((prev) => ({ ...prev, material: '' }));
+    }
+  };
+
+  const handleDosageInputChange = (val: string) => {
+    setNewTest((prev) => ({ ...prev, dosage: val }));
+    if (isBarIlanSelectedSample) {
+      setDosageSource(val.trim() ? 'manual_or_existing' : 'empty');
+      setPendingDosageConflict(null);
+    }
+  };
+
   const addSensitivityTest = () => {
     if (isBarIlanSelectedSample && !isManualMaterialMode && hasUnconfirmedMaterialSearch) {
       setActionError('יש לבחור חומר פעיל מתוך הרשימה, או לבחור באפשרות „הזנת חומר ידנית”.');
+      return;
+    }
+
+    if (isBarIlanSelectedSample && pendingDosageConflict) {
+      setActionError(
+        pendingDosageConflict.type === 'switch_preset'
+          ? 'החלפת חומר פעיל כאשר קיים מינון ידני — נא לבחור האם לשמור את המינון הידני או להחיל את מינון ברירת המחדל.'
+          : 'נא להזין מינון חדש או לאשר את השארת המינון הקיים עבור החומר הידני.'
+      );
       return;
     }
 
@@ -466,18 +601,22 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     setNewTest({ material: '', dosage: '', category: ResistanceCategory.S, notes: '' });
     setIsManualMaterialMode(false);
     setHasUnconfirmedMaterialSearch(false);
+    setDosageSource('empty');
+    setPendingDosageConflict(null);
   };
 
   const editTest = (test: SensitivityTest) => {
-    setNewTest(test);
+    // Opening an existing test preserves its exact saved dosage without overwriting it with defaults
+    setNewTest({ ...test });
     setEditingTestId(test.id);
     setHasUnconfirmedMaterialSearch(false);
+    setPendingDosageConflict(null);
     if (isBarIlanSelectedSample) {
-      // If the existing test stores a material outside the fixed preset list, open in manual mode
-      // so the saved material is displayed and preserved without forcing replacement.
       setIsManualMaterialMode(!isBarIlanPresetMaterial(test.material));
+      setDosageSource((test.dosage || '').trim() ? 'manual_or_existing' : 'empty');
     } else {
       setIsManualMaterialMode(false);
+      setDosageSource('empty');
     }
   };
 
@@ -488,6 +627,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
         setEditingTestId(null);
         setIsManualMaterialMode(false);
         setHasUnconfirmedMaterialSearch(false);
+        setDosageSource('empty');
+        setPendingDosageConflict(null);
         setNewTest({ material: '', dosage: '', category: ResistanceCategory.S });
       }
     }
@@ -1269,9 +1410,14 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                         {isBarIlanSelectedSample ? (
                           <BarIlanMaterialSelect
                             value={newTest.material || ''}
-                            onChange={(val) => setNewTest({ ...newTest, material: val })}
                             isManualMode={isManualMaterialMode}
-                            onManualModeChange={setIsManualMaterialMode}
+                            onSelectPreset={handleSelectBarIlanPreset}
+                            onActivateManualMode={handleActivateBarIlanManualMode}
+                            onSwitchBackToList={handleSwitchBackToBarIlanList}
+                            onManualTextChange={(val) =>
+                              setNewTest((prev) => ({ ...prev, material: val }))
+                            }
+                            onClearPresetSelection={handleClearBarIlanPreset}
                             onPendingInputChange={setHasUnconfirmedMaterialSearch}
                           />
                         ) : (
@@ -1286,19 +1432,70 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           />
                         )}
                       </div>
-                      <div className="md:col-span-2 space-y-2">
+                      <div className="md:col-span-2 space-y-1.5">
                         <label className="text-xs font-bold text-slate-500 mr-1">
-                          מינון (PPM)
+                          {isBarIlanSelectedSample ? 'מינון' : 'מינון (PPM)'}
                         </label>
-                        <input
-                          type="text"
-                          value={newTest.dosage}
-                          onChange={(e) =>
-                            setNewTest({ ...newTest, dosage: e.target.value })
-                          }
-                          className="input-clean bg-slate-50"
-                          placeholder="מינון"
-                        />
+                        {isBarIlanSelectedSample ? (
+                          <>
+                            <div className="relative flex items-center">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={newTest.dosage || ''}
+                                onChange={(e) => handleDosageInputChange(e.target.value)}
+                                dir="ltr"
+                                className="input-clean bg-slate-50 pl-12 text-left font-bold"
+                                placeholder="0"
+                                data-testid="bar-ilan-dosage-input"
+                              />
+                              <span
+                                dir="ltr"
+                                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-500 bg-slate-200/80 px-1.5 py-0.5 rounded pointer-events-none select-none"
+                              >
+                                PPM
+                              </span>
+                            </div>
+                            {dosageSource === 'auto_default' && (newTest.dosage || '').trim() && (
+                              <p
+                                className="text-[10px] font-bold text-blue-600 pr-1 leading-tight"
+                                data-testid="bar-ilan-default-dosage-caption"
+                              >
+                                מינון ברירת מחדל — ניתן לעריכה
+                              </p>
+                            )}
+                            {dosageSource === 'manual_or_existing' &&
+                              !isManualMaterialMode &&
+                              isBarIlanPresetMaterial(newTest.material) &&
+                              getBarIlanDefaultDosage(newTest.material) !==
+                                (newTest.dosage || '').trim() && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const def = getBarIlanDefaultDosage(newTest.material);
+                                    if (def) {
+                                      setNewTest((prev) => ({ ...prev, dosage: def }));
+                                      setDosageSource('auto_default');
+                                      setPendingDosageConflict(null);
+                                    }
+                                  }}
+                                  className="text-[10px] font-bold text-slate-500 hover:text-blue-600 underline pr-1 leading-tight text-right block"
+                                >
+                                  החל ברירת מחדל ({getBarIlanDefaultDosage(newTest.material)} PPM)
+                                </button>
+                              )}
+                          </>
+                        ) : (
+                          <input
+                            type="text"
+                            value={newTest.dosage}
+                            onChange={(e) =>
+                              setNewTest({ ...newTest, dosage: e.target.value })
+                            }
+                            className="input-clean bg-slate-50"
+                            placeholder="מינון"
+                          />
+                        )}
                       </div>
                       <div className="md:col-span-3 space-y-2">
                         <label className="text-xs font-bold text-slate-500 mr-1">
@@ -1364,6 +1561,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                               setEditingTestId(null);
                               setIsManualMaterialMode(false);
                               setHasUnconfirmedMaterialSearch(false);
+                              setDosageSource('empty');
+                              setPendingDosageConflict(null);
                               setNewTest({
                                 material: '',
                                 dosage: '',
@@ -1377,6 +1576,89 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {/* Explicit Dosage Confirmation Bar when switching material after manual dosage edit or switching to manual material */}
+                      {isBarIlanSelectedSample && pendingDosageConflict && (
+                        <div
+                          className="md:col-span-12 bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in"
+                          data-testid="bar-ilan-dosage-conflict-prompt"
+                        >
+                          <div className="flex items-center gap-2.5 text-xs font-bold text-amber-900">
+                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                            {pendingDosageConflict.type === 'switch_preset' ? (
+                              <span>
+                                המינון הוגדר ידנית ({pendingDosageConflict.currentDosage} PPM). מה להחיל עבור{' '}
+                                <span dir="ltr" className="font-black">
+                                  {pendingDosageConflict.targetMaterial}
+                                </span>
+                                ?
+                              </span>
+                            ) : (
+                              <span>
+                                קיים מינון מהחומר הקודם ({pendingDosageConflict.currentDosage} PPM). עבור הזנת חומר ידנית אין מינון אוטומטי — בחר האם לאפס או לשמור אותו:
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {pendingDosageConflict.type === 'switch_preset' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDosageSource('manual_or_existing');
+                                    setPendingDosageConflict(null);
+                                    setActionError(null);
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors"
+                                >
+                                  שמור מינון ידני ({pendingDosageConflict.currentDosage} PPM)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNewTest((prev) => ({
+                                      ...prev,
+                                      dosage: pendingDosageConflict.newDefaultDosage
+                                    }));
+                                    setDosageSource('auto_default');
+                                    setPendingDosageConflict(null);
+                                    setActionError(null);
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+                                >
+                                  החל ברירת מחדל ({pendingDosageConflict.newDefaultDosage} PPM)
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNewTest((prev) => ({ ...prev, dosage: '' }));
+                                    setDosageSource('empty');
+                                    setPendingDosageConflict(null);
+                                    setActionError(null);
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors"
+                                >
+                                  נקה להזנת מינון חדש
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDosageSource('manual_or_existing');
+                                    setPendingDosageConflict(null);
+                                    setActionError(null);
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors"
+                                >
+                                  אשר השארת מינון ({pendingDosageConflict.currentDosage} PPM)
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* History List */}
