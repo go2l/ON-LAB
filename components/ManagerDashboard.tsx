@@ -214,8 +214,7 @@ const ClusterLayer: React.FC<{
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, results }) => {
   const navigate = useNavigate();
   const { selectSample, deleteSample, updateSample } = useBioshield();
-  const { isAdmin, user } = useAuth();
-  console.log("ManagerDashboard Auth State:", { isAdmin, user, role: (user as any)?.role }); // Debug log
+  const { isSystemAdmin, canManageSample } = useAuth();
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPathogen, setFilterPathogen] = useState('ALL');
@@ -234,10 +233,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
 
   const filteredSamples = samples.filter(s => {
     if (s.labStatus === 'נהרסה') return false;
-    // DEBUG: Show current auth state
-    if (user?.email === 'ohad126@gmail.com') {
-      console.log('DEBUG BANNER:', { email: user.email, isAdmin, role: (user as any)?.role });
-    }
     const matchesSearch = s.internalId.toLowerCase().includes(searchTerm.toLowerCase()) ||
       s.region.includes(searchTerm);
     const matchesPathogen = filterPathogen === 'ALL' || s.pathogen === filterPathogen;
@@ -334,17 +329,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
           <p className="text-slate-500 text-sm">ניטור עמידות לפונגצידים - ON-LAB-IL</p>
         </div>
         <div className="flex items-center gap-3">
-          {isAdmin && (
+          {isSystemAdmin && (
             <div className="px-4 py-2 bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex items-center shadow-sm">
               <ShieldCheck className="w-4 h-4 ml-2" />
-              ממשק ניהול (Admin)
+              ממשק ניהול מערכת
             </div>
           )}
           <div className="px-4 py-2 bg-blue-50 text-blue-700 rounded-xl text-xs font-bold flex items-center">
             <div className="w-2 h-2 bg-blue-600 rounded-full ml-2 animate-pulse"></div>
             מחובר למערכת הניטור
           </div>
-          {isAdmin && (
+          {isSystemAdmin && (
             <button
               onClick={() => navigate('/admin/logs')}
               className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center shadow-sm transition-colors"
@@ -446,7 +441,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
               selectedSample={selectedSample}
               setSelectedSample={setSelectedSample}
               deleteSample={deleteSample}
-              isAdmin={isAdmin}
+              isAdmin={isSystemAdmin}
               onSelectSampleDetail={(s) => {
                 selectSample(s.id);
                 navigate('/sample-list');
@@ -465,7 +460,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                   <p className="text-sm font-bold text-blue-600 truncate">{selectedSample.region}</p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  {(isAdmin || user?.email === 'ohad126@gmail.com') ? (
+                  {isSystemAdmin ? (
                     isEditing ? (
                       <>
                         <button
@@ -570,8 +565,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                   </>
                 )}
 
-                {/* Pesticide History - ONLY ADMIN */}
-                {isAdmin && (
+                {/* Pesticide History - System Admin or Authorized Lab Manager for this sample */}
+                {(isSystemAdmin || canManageSample(selectedSample)) && (
                   <div className="pt-4 border-t border-slate-100">
                     <h5 className="font-bold text-slate-700 mb-3 flex items-center">
                       <SprayCan className="w-4 h-4 ml-2 text-green-600" />

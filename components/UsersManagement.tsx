@@ -1,28 +1,43 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, getDocs, doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, deleteDoc, deleteField } from 'firebase/firestore';
+import { useNavigate } from 'react-router-dom';
 import { db } from '../firebaseConfig';
-import { 
-    Trash2, 
-    UserPlus, 
-    Shield, 
-    Check, 
-    AlertCircle, 
-    RefreshCw, 
-    Edit2, 
-    Phone, 
-    Briefcase, 
-    Building2, 
-    User, 
-    Search, 
-    X, 
-    Lock, 
-    CheckCircle2 
+import {
+    Trash2,
+    UserPlus,
+    Shield,
+    Check,
+    AlertCircle,
+    RefreshCw,
+    Edit2,
+    Phone,
+    Briefcase,
+    Building2,
+    User,
+    Search,
+    X,
+    Lock,
+    CheckCircle2,
+    Beaker,
+    AlertTriangle,
+    ShieldAlert
 } from 'lucide-react';
 import { logActivity } from '../utils/logging';
+import { useAuth } from '../context/AuthContext';
+import {
+    LAB_OPTIONS_LIST,
+    LabIdentifier,
+    formatLabDisplayName,
+    normalizeLabName
+} from '../utils/labs';
+
+export type ManagedRole = 'sampler' | 'lab_admin' | 'system_admin';
 
 export interface WhitelistedUser {
-    email: string; // Document ID
-    role: 'lab_admin' | 'sampler';
+    email: string; // Document ID (lowercase)
+    role: ManagedRole;
+    assignedLab?: LabIdentifier | null;
+    rawAssignedLab?: string | null;
     fullName?: string;
     occupation?: string;
     company?: string;
@@ -31,7 +46,12 @@ export interface WhitelistedUser {
     updatedAt?: string;
 }
 
+const OWNER_EMAIL = 'ohad126@gmail.com';
+
 export const UsersManagement: React.FC = () => {
+    const { isSystemAdmin } = useAuth();
+    const navigate = useNavigate();
+
     const [users, setUsers] = useState<WhitelistedUser[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -39,11 +59,12 @@ export const UsersManagement: React.FC = () => {
 
     // Filter & Search state
     const [searchQuery, setSearchQuery] = useState('');
-    const [roleFilter, setRoleFilter] = useState<'ALL' | 'lab_admin' | 'sampler'>('ALL');
+    const [roleFilter, setRoleFilter] = useState<'ALL' | ManagedRole>('ALL');
 
     // Add Form state
     const [newEmail, setNewEmail] = useState('');
-    const [newRole, setNewRole] = useState<'lab_admin' | 'sampler'>('sampler');
+    const [newRole, setNewRole] = useState<ManagedRole>('sampler');
+    const [newAssignedLab, setNewAssignedLab] = useState<LabIdentifier | ''>('');
     const [newFullName, setNewFullName] = useState('');
     const [newOccupation, setNewOccupation] = useState('');
     const [newCompany, setNewCompany] = useState('');
@@ -52,12 +73,19 @@ export const UsersManagement: React.FC = () => {
 
     // Edit Modal state
     const [editingUser, setEditingUser] = useState<WhitelistedUser | null>(null);
-    const [editRole, setEditRole] = useState<'lab_admin' | 'sampler'>('sampler');
+    const [editRole, setEditRole] = useState<ManagedRole>('sampler');
+    const [editAssignedLab, setEditAssignedLab] = useState<LabIdentifier | ''>('');
+    const [editError, setEditError] = useState('');
     const [editFullName, setEditFullName] = useState('');
     const [editOccupation, setEditOccupation] = useState('');
     const [editCompany, setEditCompany] = useState('');
     const [editPhone, setEditPhone] = useState('');
     const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+    const getEffectiveRole = (u: Pick<WhitelistedUser, 'email' | 'role'>): ManagedRole => {
+        if (u.email.toLowerCase() === OWNER_EMAIL) return 'system_admin';
+        return u.role;
+    };
 
     // Fetch users from Firestore
     const fetchUsers = async () => {
@@ -68,9 +96,16 @@ export const UsersManagement: React.FC = () => {
             const userList: WhitelistedUser[] = [];
             querySnapshot.forEach((docSnap) => {
                 const data = docSnap.data();
+                const emailId = docSnap.id.toLowerCase();
+                const rawRole = (data.role as ManagedRole) || 'sampler';
+                const effectiveRole: ManagedRole = emailId === OWNER_EMAIL ? 'system_admin' : rawRole;
+                const normalizedLab = normalizeLabName(data.assignedLab);
+
                 userList.push({
                     email: docSnap.id,
-                    role: (data.role as 'lab_admin' | 'sampler') || 'sampler',
+                    role: effectiveRole,
+                    assignedLab: effectiveRole === 'lab_admin' ? normalizedLab : null,
+                    rawAssignedLab: data.assignedLab || null,
                     fullName: data.fullName || '',
                     occupation: data.occupation || '',
                     company: data.company || '',
@@ -79,7 +114,7 @@ export const UsersManagement: React.FC = () => {
                     updatedAt: data.updatedAt
                 });
             });
-            userList.sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email));
+            userList.sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email, 'he-IL'));
             setUsers(userList);
         } catch (err: any) {
             console.error('Error fetching users:', err);
@@ -90,24 +125,46 @@ export const UsersManagement: React.FC = () => {
     };
 
     useEffect(() => {
-        fetchUsers();
-    }, []);
+        if (isSystemAdmin) {
+            fetchUsers();
+        }
+    }, [isSystemAdmin]);
+
+    if (!isSystemAdmin) {
+        return (
+            <div className="max-w-xl mx-auto p-10 mt-10 bg-red-50 border border-red-200 rounded-3xl text-center" dir="rtl">
+                <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
+                <h2 className="text-xl font-black text-red-800 mb-2">אין הרשאת גישה</h2>
+                <p className="text-sm text-red-700">מסך ניהול המשתמשים ושיוכי המעבדות פתוח למנהל המערכת בלבד.</p>
+            </div>
+        );
+    }
 
     const showSuccess = (msg: string) => {
         setSuccessMessage(msg);
-        setTimeout(() => setSuccessMessage(null), 4000);
+        setTimeout(() => setSuccessMessage(null), 4500);
     };
 
     const handleAddUser = async (e: React.FormEvent) => {
         e.preventDefault();
+        setError('');
+
         if (!newEmail.trim()) return;
+
+        const normalizedLab = newRole === 'lab_admin' ? normalizeLabName(newAssignedLab) : null;
+        if (newRole === 'lab_admin' && !normalizedLab) {
+            setError('חובה לבחור „מעבדה משויכת” בעת הענקת תפקיד מנהל מעבדה.');
+            return;
+        }
 
         setIsSubmitting(true);
         const emailKey = newEmail.trim().toLowerCase();
 
         try {
-            const userData: any = {
-                role: newRole,
+            const finalRole: ManagedRole = emailKey === OWNER_EMAIL ? 'system_admin' : newRole;
+            const userData: Record<string, any> = {
+                role: finalRole,
+                assignedLab: finalRole === 'lab_admin' ? normalizedLab : null,
                 fullName: newFullName.trim(),
                 occupation: newOccupation.trim(),
                 company: newCompany.trim(),
@@ -117,9 +174,10 @@ export const UsersManagement: React.FC = () => {
 
             await setDoc(doc(db, 'whitelist', emailKey), userData);
 
-            await logActivity('ADD_USER', { 
-                email: emailKey, 
-                role: newRole,
+            await logActivity('ADD_USER', {
+                email: emailKey,
+                role: finalRole,
+                assignedLab: userData.assignedLab,
                 fullName: userData.fullName,
                 occupation: userData.occupation,
                 company: userData.company,
@@ -130,39 +188,60 @@ export const UsersManagement: React.FC = () => {
 
             setNewEmail('');
             setNewRole('sampler');
+            setNewAssignedLab('');
             setNewFullName('');
             setNewOccupation('');
             setNewCompany('');
             setNewPhone('');
 
-            showSuccess(`המשתמש ${emailKey} נוסף בהצלחה למערכת!`);
+            showSuccess(
+                `המשתמש ${emailKey} נוסף בהצלחה${
+                    finalRole === 'lab_admin' && normalizedLab
+                        ? ` כמנהל מעבדה (${formatLabDisplayName(normalizedLab)})`
+                        : ''
+                }!`
+            );
         } catch (err: any) {
             console.error('Error adding user:', err);
-            alert('שגיאה בהוספת משתמש: ' + err.message);
+            setError('שגיאה בהוספת משתמש: ' + (err.message || err));
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const handleOpenEdit = (user: WhitelistedUser) => {
-        setEditingUser(user);
-        setEditRole(user.role);
-        setEditFullName(user.fullName || '');
-        setEditOccupation(user.occupation || '');
-        setEditCompany(user.company || '');
-        setEditPhone(user.phone || '');
+    const handleOpenEdit = (targetUser: WhitelistedUser) => {
+        const effRole = getEffectiveRole(targetUser);
+        setEditingUser(targetUser);
+        setEditRole(effRole);
+        setEditAssignedLab(effRole === 'lab_admin' ? (targetUser.assignedLab || '') : '');
+        setEditError('');
+        setEditFullName(targetUser.fullName || '');
+        setEditOccupation(targetUser.occupation || '');
+        setEditCompany(targetUser.company || '');
+        setEditPhone(targetUser.phone || '');
     };
 
     const handleSaveEdit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!editingUser) return;
+        setEditError('');
+
+        const isOwnerAccount = editingUser.email.toLowerCase() === OWNER_EMAIL;
+        const finalRole: ManagedRole = isOwnerAccount ? 'system_admin' : editRole;
+        const normalizedLab = finalRole === 'lab_admin' ? normalizeLabName(editAssignedLab) : null;
+
+        if (finalRole === 'lab_admin' && !normalizedLab) {
+            setEditError('חובה לבחור „מעבדה משויכת” עבור מנהל מעבדה.');
+            return;
+        }
 
         setIsSavingEdit(true);
         const emailKey = editingUser.email;
 
         try {
-            const updatedData: any = {
-                role: editRole,
+            const updatedData: Record<string, any> = {
+                role: finalRole,
+                assignedLab: finalRole === 'lab_admin' ? normalizedLab : deleteField(),
                 fullName: editFullName.trim(),
                 occupation: editOccupation.trim(),
                 company: editCompany.trim(),
@@ -172,64 +251,135 @@ export const UsersManagement: React.FC = () => {
 
             await setDoc(doc(db, 'whitelist', emailKey), updatedData, { merge: true });
 
-            await logActivity('UPDATE_USER', { 
-                email: emailKey, 
-                role: editRole,
+            const permissionChanged =
+                editingUser.role !== finalRole ||
+                (editingUser.assignedLab || null) !== (normalizedLab || null);
+
+            await logActivity(permissionChanged ? 'UPDATE_USER_PERMISSIONS' : 'UPDATE_USER', {
+                email: emailKey,
+                previousRole: editingUser.role,
+                role: finalRole,
+                previousAssignedLab: editingUser.assignedLab || editingUser.rawAssignedLab || null,
+                assignedLab: normalizedLab || null,
                 fullName: updatedData.fullName,
                 occupation: updatedData.occupation,
                 company: updatedData.company,
                 phone: updatedData.phone
             });
 
-            setUsers(prev => prev.map(u => u.email === emailKey ? {
-                ...u,
-                role: editRole,
-                fullName: updatedData.fullName,
-                occupation: updatedData.occupation,
-                company: updatedData.company,
-                phone: updatedData.phone,
-                updatedAt: updatedData.updatedAt
-            } : u));
+            setUsers(prev =>
+                prev.map(u =>
+                    u.email === emailKey
+                        ? {
+                              ...u,
+                              role: finalRole,
+                              assignedLab: normalizedLab,
+                              rawAssignedLab: normalizedLab,
+                              fullName: updatedData.fullName,
+                              occupation: updatedData.occupation,
+                              company: updatedData.company,
+                              phone: updatedData.phone,
+                              updatedAt: updatedData.updatedAt
+                          }
+                        : u
+                )
+            );
 
             setEditingUser(null);
-            showSuccess(`פרטי המשתמש ${emailKey} עודכנו בהצלחה!`);
+            showSuccess(`הרשאות ופרטי המשתמש ${emailKey} עודכנו בהצלחה!`);
         } catch (err: any) {
             console.error('Error updating user:', err);
-            alert('שגיאה בעדכון משתמש: ' + err.message);
+            setEditError('שגיאה בעדכון משתמש: ' + (err.message || err));
         } finally {
             setIsSavingEdit(false);
         }
     };
 
-    const handleDeleteUser = async (emailToDelete: string) => {
-        if (!window.confirm(`האם אתה בטוח שברצונך להסיר את הגישה למשתמש ${emailToDelete}?`)) {
+    const handleDeleteUser = async (targetUser: WhitelistedUser) => {
+        if (targetUser.email.toLowerCase() === OWNER_EMAIL) return;
+        if (
+            !window.confirm(
+                `האם אתה בטוח שברצונך להסיר את הגישה למשתמש ${targetUser.email}?\nנתונים והיסטוריה שהמשתמש הזין בעבר יישמרו במלואם.`
+            )
+        ) {
             return;
         }
 
         try {
-            await deleteDoc(doc(db, 'whitelist', emailToDelete));
-            await logActivity('DELETE_USER', { email: emailToDelete });
-            setUsers(prev => prev.filter(u => u.email !== emailToDelete));
-            showSuccess(`המשתמש ${emailToDelete} הוסר מהמערכת.`);
+            await deleteDoc(doc(db, 'whitelist', targetUser.email));
+            await logActivity('DELETE_USER', {
+                email: targetUser.email,
+                previousRole: targetUser.role,
+                previousAssignedLab: targetUser.assignedLab || null
+            });
+            setUsers(prev => prev.filter(u => u.email !== targetUser.email));
+            showSuccess(`הרשאת הגישה של ${targetUser.email} הוסרה (היסטוריית הנתונים שהזין נשמרה).`);
         } catch (err: any) {
             console.error('Error deleting user:', err);
-            alert('שגיאה במחיקת משתמש: ' + err.message);
+            setError('שגיאה בהסרת משתמש: ' + (err.message || err));
         }
     };
 
+    const unassignedLabManagersCount = useMemo(
+        () => users.filter(u => u.role === 'lab_admin' && !u.assignedLab).length,
+        [users]
+    );
+
     const filteredUsers = useMemo(() => {
-        return users.filter(user => {
-            const matchesRole = roleFilter === 'ALL' || user.role === roleFilter;
-            const query = searchQuery.toLowerCase().trim();
-            const matchesSearch = !query || 
-                user.email.toLowerCase().includes(query) ||
-                (user.fullName && user.fullName.toLowerCase().includes(query)) ||
-                (user.occupation && user.occupation.toLowerCase().includes(query)) ||
-                (user.company && user.company.toLowerCase().includes(query)) ||
-                (user.phone && user.phone.includes(query));
+        return users.filter(u => {
+            const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
+            const q = searchQuery.toLowerCase().trim();
+            const labText = u.assignedLab ? formatLabDisplayName(u.assignedLab).toLowerCase() : '';
+            const matchesSearch =
+                !q ||
+                u.email.toLowerCase().includes(q) ||
+                (u.fullName && u.fullName.toLowerCase().includes(q)) ||
+                (u.occupation && u.occupation.toLowerCase().includes(q)) ||
+                (u.company && u.company.toLowerCase().includes(q)) ||
+                (u.phone && u.phone.includes(q)) ||
+                labText.includes(q);
             return matchesRole && matchesSearch;
         });
     }, [users, roleFilter, searchQuery]);
+
+    const renderRoleBadge = (u: WhitelistedUser) => {
+        if (u.role === 'system_admin') {
+            return (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-red-50 text-red-700 border border-red-200 gap-1">
+                    <Shield className="w-3 h-3" />
+                    מנהל מערכת
+                </span>
+            );
+        }
+
+        if (u.role === 'lab_admin') {
+            return (
+                <div className="flex flex-col items-start gap-1.5">
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 gap-1">
+                        <Beaker className="w-3 h-3" />
+                        מנהל מעבדה
+                    </span>
+                    {u.assignedLab ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-100">
+                            {formatLabDisplayName(u.assignedLab)}
+                        </span>
+                    ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            <AlertTriangle className="w-3 h-3 text-amber-600" />
+                            טרם שויכה מעבדה
+                        </span>
+                    )}
+                </div>
+            );
+        }
+
+        return (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 gap-1">
+                <Check className="w-3 h-3" />
+                דוגם שטח
+            </span>
+        );
+    };
 
     return (
         <div className="max-w-6xl mx-auto p-6 space-y-8 animate-fade-in" dir="rtl">
@@ -239,27 +389,48 @@ export const UsersManagement: React.FC = () => {
                     <div>
                         <h2 className="text-2xl font-black text-slate-800 flex items-center gap-3">
                             <Shield className="w-7 h-7 text-blue-600" />
-                            ניהול משתמשים והרשאות
+                            ניהול משתמשים, תפקידים ושיוך מעבדות
                         </h2>
                         <p className="text-slate-500 text-sm mt-1">
-                            הוספה, עריכה וניהול פרטי המשתמשים המורשים במערכת (Whitelist)
+                            הגדרת דוגמי שטח, מנהלי מעבדה (לפי מעבדה משויכת) ומנהלי מערכת
                         </p>
                     </div>
-                    <button
-                        onClick={fetchUsers}
-                        className="flex items-center gap-2 px-4 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors border border-slate-200 text-sm font-bold"
-                        title="רענן רשימה"
-                    >
-                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-600' : ''}`} />
-                        <span>רענן נתונים</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => navigate('/admin/logs')}
+                            className="flex items-center gap-2 px-4 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-slate-700 transition-colors border border-slate-200 text-sm font-bold"
+                        >
+                            <ShieldAlert className="w-4 h-4 text-blue-600" />
+                            <span>יומן פעולות</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={fetchUsers}
+                            className="flex items-center gap-2 px-4 py-2 bg-slate-50 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors border border-slate-200 text-sm font-bold"
+                            title="רענן רשימה"
+                        >
+                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-600' : ''}`} />
+                            <span>רענן נתונים</span>
+                        </button>
+                    </div>
                 </div>
 
+                {/* Unassigned Lab Managers Notice */}
+                {unassignedLabManagersCount > 0 && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-900 text-xs md:text-sm font-medium mb-6">
+                        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                            <span className="font-bold">שים לב:</span> קיימים {unassignedLabManagersCount} משתמשים בתפקיד „מנהל מעבדה” שטרם הוגדרה עבורם מעבדה משויכת. עד להשלמת השיוך בלחיצה על כפתור העריכה, לא תוצג להם גישה לדגימות במסך „מעקב מעבדה”.
+                        </div>
+                    </div>
+                )}
+
                 {/* Privacy Badge */}
-                <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-4 flex items-center gap-3 text-amber-800 text-xs md:text-sm font-medium mb-6">
-                    <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center gap-3 text-slate-700 text-xs md:text-sm font-medium mb-6">
+                    <Lock className="w-5 h-5 text-blue-600 shrink-0" />
                     <div>
-                        <span className="font-bold">מידע מוגן ומאובטח:</span> פרטי המשתמשים (שם מלא, עיסוק, חברה, טלפון) חשופים למנהלי מערכת בלבד ולא ניתנים לצפייה על ידי דוגמי שטח או משתמשים כלליים.
+                        <span className="font-bold">הרשאות מנהל מערכת בלבד:</span> רק מנהל המערכת מורשה להעניק תפקידים ולקבוע או לשנות את המעבדה המשויכת לכל מנהל מעבדה. כל שינוי מתועד ביומן הפעולות.
                     </div>
                 </div>
 
@@ -283,7 +454,7 @@ export const UsersManagement: React.FC = () => {
                 <div className="bg-slate-50/80 p-6 rounded-2xl border border-slate-200/80 mb-8">
                     <h3 className="font-bold text-slate-800 mb-4 flex items-center text-base">
                         <UserPlus className="w-5 h-5 ml-2 text-blue-600" />
-                        הוספת משתמש חדש ל-Whitelist
+                        הוספת משתמש חדש והגדרת הרשאות
                     </h3>
 
                     <form onSubmit={handleAddUser} className="space-y-4">
@@ -310,13 +481,42 @@ export const UsersManagement: React.FC = () => {
                                 </label>
                                 <select
                                     value={newRole}
-                                    onChange={(e) => setNewRole(e.target.value as 'lab_admin' | 'sampler')}
+                                    onChange={(e) => {
+                                        const nextRole = e.target.value as ManagedRole;
+                                        setNewRole(nextRole);
+                                        if (nextRole !== 'lab_admin') {
+                                            setNewAssignedLab('');
+                                        }
+                                    }}
                                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-100 focus:border-blue-500 outline-none transition-all text-sm bg-white font-medium"
                                 >
-                                    <option value="sampler">דוגם שטח (Sampler)</option>
-                                    <option value="lab_admin">מנהל מערכת (Lab Admin)</option>
+                                    <option value="sampler">דוגם שטח</option>
+                                    <option value="lab_admin">מנהל מעבדה</option>
+                                    <option value="system_admin">מנהל מערכת</option>
                                 </select>
                             </div>
+
+                            {/* Assigned Lab - Required when role is lab_admin */}
+                            {newRole === 'lab_admin' && (
+                                <div className="animate-fade-in">
+                                    <label className="block text-xs font-bold text-indigo-700 mb-1">
+                                        מעבדה משויכת <span className="text-red-500">*</span>
+                                    </label>
+                                    <select
+                                        required
+                                        value={newAssignedLab}
+                                        onChange={(e) => setNewAssignedLab(e.target.value as LabIdentifier | '')}
+                                        className="w-full px-4 py-2.5 rounded-xl border-2 border-indigo-200 focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500 outline-none transition-all text-sm bg-white font-bold text-slate-800"
+                                    >
+                                        <option value="">בחר מעבדה משויכת...</option>
+                                        {LAB_OPTIONS_LIST.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
 
                             {/* Full Name */}
                             <div>
@@ -395,14 +595,14 @@ export const UsersManagement: React.FC = () => {
                                 className="flex items-center justify-center gap-2 px-6 py-2.5 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition-all disabled:opacity-50 shadow-md shadow-blue-200 text-sm"
                             >
                                 <UserPlus className="w-4 h-4" />
-                                <span>{isSubmitting ? 'מוסיף משתמש...' : 'הוסף משתמש ל-Whitelist'}</span>
+                                <span>{isSubmitting ? 'מוסיף משתמש...' : 'הוסף משתמש'}</span>
                             </button>
                         </div>
                     </form>
                 </div>
 
                 {/* Filter and Search Bar */}
-                <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4 mb-6">
+                <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4 mb-6">
                     {/* Search */}
                     <div className="relative flex-1 max-w-md">
                         <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
@@ -410,7 +610,7 @@ export const UsersManagement: React.FC = () => {
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="חיפוש לפי שם, אימייל, חברה, עיסוק או טלפון..."
+                            placeholder="חיפוש לפי שם, אימייל, מעבדה, חברה או טלפון..."
                             className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-100 focus:border-blue-500 outline-none transition-all text-sm bg-white"
                         />
                         {searchQuery && (
@@ -424,7 +624,7 @@ export const UsersManagement: React.FC = () => {
                     </div>
 
                     {/* Role Filter Tabs */}
-                    <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
                         <button
                             onClick={() => setRoleFilter('ALL')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
@@ -436,14 +636,24 @@ export const UsersManagement: React.FC = () => {
                             הכל ({users.length})
                         </button>
                         <button
-                            onClick={() => setRoleFilter('lab_admin')}
+                            onClick={() => setRoleFilter('system_admin')}
                             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                roleFilter === 'lab_admin'
+                                roleFilter === 'system_admin'
                                     ? 'bg-white text-red-700 shadow-sm'
                                     : 'text-slate-500 hover:text-slate-800'
                             }`}
                         >
-                            מנהלים ({users.filter(u => u.role === 'lab_admin').length})
+                            מנהלי מערכת ({users.filter(u => u.role === 'system_admin').length})
+                        </button>
+                        <button
+                            onClick={() => setRoleFilter('lab_admin')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                roleFilter === 'lab_admin'
+                                    ? 'bg-white text-indigo-700 shadow-sm'
+                                    : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                        >
+                            מנהלי מעבדה ({users.filter(u => u.role === 'lab_admin').length})
                         </button>
                         <button
                             onClick={() => setRoleFilter('sampler')}
@@ -464,7 +674,7 @@ export const UsersManagement: React.FC = () => {
                         <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-xs">
                             <tr>
                                 <th className="px-6 py-4">משתמש</th>
-                                <th className="px-6 py-4">תפקיד במערכת</th>
+                                <th className="px-6 py-4">תפקיד ומעבדה משויכת</th>
                                 <th className="px-6 py-4">עיסוק</th>
                                 <th className="px-6 py-4">חברה / ארגון</th>
                                 <th className="px-6 py-4">טלפון</th>
@@ -479,51 +689,41 @@ export const UsersManagement: React.FC = () => {
                                     </td>
                                 </tr>
                             ) : (
-                                filteredUsers.map((user) => (
-                                    <tr key={user.email} className="hover:bg-slate-50/80 transition-colors group">
-                                        {/* User Identity (Full Name & Email) */}
+                                filteredUsers.map((u) => (
+                                    <tr key={u.email} className="hover:bg-slate-50/80 transition-colors group">
+                                        {/* User Identity */}
                                         <td className="px-6 py-4">
                                             <div className="flex items-center gap-2">
                                                 <div className="w-8 h-8 rounded-full bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 font-black text-xs shrink-0">
-                                                    {(user.fullName?.[0] || user.email[0]).toUpperCase()}
+                                                    {(u.fullName?.[0] || u.email[0]).toUpperCase()}
                                                 </div>
                                                 <div>
                                                     <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                                                        <span>{user.fullName || user.email.split('@')[0]}</span>
-                                                        {user.email === 'ohad126@gmail.com' && (
+                                                        <span>{u.fullName || u.email.split('@')[0]}</span>
+                                                        {u.email.toLowerCase() === OWNER_EMAIL && (
                                                             <span className="text-[10px] bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded-full font-bold border border-yellow-200">
                                                                 בעלים
                                                             </span>
                                                         )}
                                                     </div>
                                                     <div className="text-xs text-slate-400 font-mono" dir="ltr">
-                                                        {user.email}
+                                                        {u.email}
                                                     </div>
                                                 </div>
                                             </div>
                                         </td>
 
-                                        {/* Role Badge */}
+                                        {/* Role & Assigned Lab Badge */}
                                         <td className="px-6 py-4">
-                                            {user.role === 'lab_admin' ? (
-                                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-red-50 text-red-700 border border-red-200 gap-1">
-                                                    <Shield className="w-3 h-3" />
-                                                    מנהל מערכת
-                                                </span>
-                                            ) : (
-                                                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 gap-1">
-                                                    <Check className="w-3 h-3" />
-                                                    דוגם שטח
-                                                </span>
-                                            )}
+                                            {renderRoleBadge(u)}
                                         </td>
 
                                         {/* Occupation */}
                                         <td className="px-6 py-4 text-slate-600">
-                                            {user.occupation ? (
+                                            {u.occupation ? (
                                                 <div className="flex items-center gap-1.5 text-xs font-medium">
                                                     <Briefcase className="w-3.5 h-3.5 text-slate-400" />
-                                                    <span>{user.occupation}</span>
+                                                    <span>{u.occupation}</span>
                                                 </div>
                                             ) : (
                                                 <span className="text-slate-300 text-xs">-</span>
@@ -532,10 +732,10 @@ export const UsersManagement: React.FC = () => {
 
                                         {/* Company */}
                                         <td className="px-6 py-4 text-slate-600">
-                                            {user.company ? (
+                                            {u.company ? (
                                                 <div className="flex items-center gap-1.5 text-xs font-medium">
                                                     <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                                                    <span>{user.company}</span>
+                                                    <span>{u.company}</span>
                                                 </div>
                                             ) : (
                                                 <span className="text-slate-300 text-xs">-</span>
@@ -544,14 +744,14 @@ export const UsersManagement: React.FC = () => {
 
                                         {/* Phone */}
                                         <td className="px-6 py-4 text-slate-600">
-                                            {user.phone ? (
-                                                <a 
-                                                    href={`tel:${user.phone}`}
+                                            {u.phone ? (
+                                                <a
+                                                    href={`tel:${u.phone}`}
                                                     className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 font-mono hover:underline"
                                                     dir="ltr"
                                                 >
                                                     <Phone className="w-3 h-3 text-blue-500" />
-                                                    {user.phone}
+                                                    {u.phone}
                                                 </a>
                                             ) : (
                                                 <span className="text-slate-300 text-xs">-</span>
@@ -561,21 +761,19 @@ export const UsersManagement: React.FC = () => {
                                         {/* Actions */}
                                         <td className="px-6 py-4">
                                             <div className="flex items-center justify-center gap-1">
-                                                {/* Edit Button */}
                                                 <button
-                                                    onClick={() => handleOpenEdit(user)}
+                                                    onClick={() => handleOpenEdit(u)}
                                                     className="p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all"
-                                                    title="ערוך פרטי משתמש"
+                                                    title="ערוך תפקיד, שיוך מעבדה ופרטי משתמש"
                                                 >
                                                     <Edit2 className="w-4 h-4" />
                                                 </button>
 
-                                                {/* Delete Button */}
-                                                {user.email !== 'ohad126@gmail.com' && (
+                                                {u.email.toLowerCase() !== OWNER_EMAIL && (
                                                     <button
-                                                        onClick={() => handleDeleteUser(user.email)}
+                                                        onClick={() => handleDeleteUser(u)}
                                                         className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
-                                                        title="מחק משתמש מהמערכת"
+                                                        title="הסר הרשאת משתמש מהמערכת"
                                                     >
                                                         <Trash2 className="w-4 h-4" />
                                                     </button>
@@ -599,13 +797,13 @@ export const UsersManagement: React.FC = () => {
             {/* EDIT USER MODAL */}
             {editingUser && (
                 <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
-                    <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-6" dir="rtl">
+                    <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-6 max-h-[92vh] overflow-y-auto" dir="rtl">
                         {/* Modal Header */}
                         <div className="flex justify-between items-start border-b border-slate-100 pb-4">
                             <div>
                                 <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
                                     <Edit2 className="w-5 h-5 text-blue-600" />
-                                    עריכת פרטי משתמש
+                                    עריכת הרשאות ופרטי משתמש
                                 </h3>
                                 <p className="text-xs text-slate-400 mt-0.5 font-mono" dir="ltr">
                                     {editingUser.email}
@@ -618,6 +816,13 @@ export const UsersManagement: React.FC = () => {
                                 <X className="w-5 h-5" />
                             </button>
                         </div>
+
+                        {editError && (
+                            <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                <span>{editError}</span>
+                            </div>
+                        )}
 
                         {/* Modal Form */}
                         <form onSubmit={handleSaveEdit} className="space-y-4">
@@ -641,17 +846,57 @@ export const UsersManagement: React.FC = () => {
                             {/* Role */}
                             <div>
                                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                                    תפקיד במערכת
+                                    תפקיד במערכת <span className="text-red-500">*</span>
                                 </label>
                                 <select
+                                    disabled={editingUser.email.toLowerCase() === OWNER_EMAIL}
                                     value={editRole}
-                                    onChange={(e) => setEditRole(e.target.value as 'lab_admin' | 'sampler')}
-                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-100 focus:border-blue-500 outline-none transition-all text-sm bg-white font-medium"
+                                    onChange={(e) => {
+                                        const nextRole = e.target.value as ManagedRole;
+                                        setEditRole(nextRole);
+                                        setEditError('');
+                                        if (nextRole !== 'lab_admin') {
+                                            setEditAssignedLab('');
+                                        }
+                                    }}
+                                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-100 focus:border-blue-500 outline-none transition-all text-sm bg-white font-medium disabled:bg-slate-100 disabled:cursor-not-allowed"
                                 >
-                                    <option value="sampler">דוגם שטח (Sampler)</option>
-                                    <option value="lab_admin">מנהל מערכת (Lab Admin)</option>
+                                    <option value="sampler">דוגם שטח</option>
+                                    <option value="lab_admin">מנהל מעבדה</option>
+                                    <option value="system_admin">מנהל מערכת</option>
                                 </select>
+                                {editingUser.email.toLowerCase() === OWNER_EMAIL && (
+                                    <p className="text-[11px] text-slate-400 mt-1">חשבון הבעלים מוגדר תמיד כמנהל מערכת.</p>
+                                )}
                             </div>
+
+                            {/* Mandatory Assigned Lab when role === lab_admin */}
+                            {editRole === 'lab_admin' && (
+                                <div className="bg-indigo-50/60 p-4 rounded-2xl border border-indigo-100 space-y-2 animate-fade-in">
+                                    <label className="block text-xs font-bold text-indigo-900">
+                                        מעבדה משויכת <span className="text-red-500">*</span>
+                                    </label>
+                                    <select
+                                        required
+                                        value={editAssignedLab}
+                                        onChange={(e) => {
+                                            setEditAssignedLab(e.target.value as LabIdentifier | '');
+                                            setEditError('');
+                                        }}
+                                        className="w-full px-4 py-2.5 rounded-xl border border-indigo-200 focus:ring-2 focus:ring-indigo-200 focus:border-indigo-500 outline-none transition-all text-sm bg-white font-bold text-slate-800"
+                                    >
+                                        <option value="">בחר מעבדה משויכת...</option>
+                                        {LAB_OPTIONS_LIST.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <p className="text-[11px] text-indigo-700">
+                                        המשתמש יוכל לצפות ולערוך במסך „מעקב מעבדה” רק דגימות שיועדו למעבדה זו.
+                                    </p>
+                                </div>
+                            )}
 
                             {/* Full Name */}
                             <div>

@@ -1,82 +1,141 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper function to check if user is authenticated
+
     function isAuthenticated() {
-      return request.auth != null;
-    }
-    
-    // Helper: Check if user is in whitelist with a specific role
-    function isWhitelisted(role) {
-      return isAuthenticated() && 
-        get(/databases/$(database)/documents/whitelist/$(request.auth.token.email.lower())).data.role == role;
+      return request.auth != null && request.auth.token.email != null;
     }
 
-    // Helper: extended check for admin (whitelist OR users collection OR hardcoded)
-    function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'ohad126@gmail.com' ||
-        isWhitelisted('lab_admin') ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'lab_admin'
-      );
-    }
-    
-    // Helper: extended check for sampler
-    function isSampler() {
-      return isAuthenticated() && (
-        isAdmin() ||
-        isWhitelisted('sampler') ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'sampler'
-      );
+    function userEmail() {
+      return request.auth.token.email.lower();
     }
 
-    // Helper: check if user is ohad126@gmail.com
     function isOhad() {
-      return isAuthenticated() && 
-        request.auth.token.email != null && 
-        request.auth.token.email.lower() == 'ohad126@gmail.com';
+      return isAuthenticated() && userEmail() == 'ohad126@gmail.com';
+    }
+
+    function hasWhitelistDoc() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/whitelist/$(userEmail()));
+    }
+
+    function whitelistData() {
+      return get(/databases/$(database)/documents/whitelist/$(userEmail())).data;
+    }
+
+    // System Admin: Full permissions across all labs and user management
+    function isSystemAdmin() {
+      return isOhad() || (
+        hasWhitelistDoc() && whitelistData().role == 'system_admin'
+      );
+    }
+
+    // Normalize dash variations ('—', '–', '-') without guessing missing/unknown values
+    function normalizeLab(labVal) {
+      return labVal is string
+        ? labVal.replace('\\s*[—–-]\\s*', ' - ').trim()
+        : '';
+    }
+
+    function isValidKnownLab(labVal) {
+      return normalizeLab(labVal) == 'בר אילן - יריב בן נעים' ||
+             normalizeLab(labVal) == 'תחנת עדן - נדב ניצן';
+    }
+
+    // Lab Manager: Restricted strictly to their assignedLab
+    function isLabManager() {
+      return hasWhitelistDoc() && whitelistData().role == 'lab_admin';
+    }
+
+    function getUserAssignedLab() {
+      return (hasWhitelistDoc() && 'assignedLab' in whitelistData() && whitelistData().assignedLab is string)
+        ? normalizeLab(whitelistData().assignedLab)
+        : '';
+    }
+
+    // Verifies BOTH the user's currently assigned lab AND the sample's assigned lab
+    function isLabManagerForLab(sampleLab) {
+      return isLabManager() &&
+        isValidKnownLab(getUserAssignedLab()) &&
+        sampleLab is string &&
+        isValidKnownLab(sampleLab) &&
+        normalizeLab(sampleLab) == getUserAssignedLab();
+    }
+
+    // Authenticated whitelisted users allowed to submit field samples
+    function isSamplerOrAbove() {
+      return isSystemAdmin() || (
+        hasWhitelistDoc() && (
+          whitelistData().role == 'sampler' ||
+          whitelistData().role == 'lab_admin' ||
+          whitelistData().role == 'system_admin'
+        )
+      );
     }
 
     // Whitelist Collection:
-    // - Read: Admins can read all whitelist records; non-admins can only read their own document
-    // - Write: Only Admins can add/modify/remove records
+    // - Read: System Admins can read all; any authenticated user can read ONLY their own record
+    // - Write: System Admins only; `lab_admin` MUST include a valid `assignedLab`
     match /whitelist/{email} {
-      allow read: if isAdmin() || (isAuthenticated() && request.auth.token.email.lower() == email);
-      allow write: if isAdmin();
+      allow read: if isSystemAdmin() || (isAuthenticated() && userEmail() == email);
+      allow create, update: if isSystemAdmin() &&
+        request.resource.data.role in ['sampler', 'lab_admin', 'system_admin'] &&
+        (
+          request.resource.data.role != 'lab_admin' ||
+          ('assignedLab' in request.resource.data && isValidKnownLab(request.resource.data.assignedLab))
+        );
+      allow delete: if isSystemAdmin() && email != 'ohad126@gmail.com';
     }
 
-    // Users collection:
-    // - Users can read their own profile
-    // - Users can write their OWN profile IF the data matches their whitelist role (Sync)
+    // Users Profile Metadata Collection:
+    // - Users can read/sync their own profile only when matching their whitelist record
     match /users/{userId} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
-      allow write: if isAdmin() || (
-        request.auth.uid == userId && 
-        isWhitelisted(request.resource.data.role)
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSystemAdmin());
+      allow write: if isSystemAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == userId &&
+        hasWhitelistDoc() &&
+        request.resource.data.role == whitelistData().role &&
+        (
+          !('assignedLab' in request.resource.data) ||
+          request.resource.data.assignedLab == null ||
+          ('assignedLab' in whitelistData() && request.resource.data.assignedLab == whitelistData().assignedLab)
+        )
       );
     }
 
-    // Samples collection:
-    // - Read: Public (Everyone can see the map)
-    // - Write: Samplers and Admins
+    // Samples Collection:
+    // - Read: Public (preserves public map display)
+    // - Create: Whitelisted samplers, lab managers, and system admins
+    // - Update: System Admins (full edit + lab reassignment), OR Lab Managers ONLY on samples
+    //           assigned to their exact lab, restricted strictly to lab workflow fields
+    //           (cannot modify `lab`, field-intake metadata, or other labs' samples)
+    // - Delete: System Admins ONLY
     match /samples/{sampleId} {
       allow read: if true;
-      allow write: if isSampler();
-    }
-    
-    // Lab Results / Data:
-    match /results/{resultId} {
-       allow read: if true; // Public read for map details
-       allow write: if isAdmin(); // Only admins/lab can write results
+      allow create: if isSamplerOrAbove();
+      allow update: if isSystemAdmin() || (
+        isLabManagerForLab(resource.data.lab) &&
+        request.resource.data.lab == resource.data.lab &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'labStatus', 'results', 'fieldTrials', 'history', 'isArchived'])
+      );
+      allow delete: if isSystemAdmin();
     }
 
-    // Activity Logs:
-    // - Write: Authenticated users (so we can log their actions)
-    // - Read: Admins only
+    // Legacy results collection (unused; results are embedded in samples):
+    match /results/{resultId} {
+      allow read: if true;
+      allow write: if isSystemAdmin();
+    }
+
+    // Activity Logs (Immutable audit log):
+    // - Create: Authenticated users
+    // - Read: System Admins ONLY
+    // - Update/Delete: Never allowed
     match /activity_logs/{logId} {
-      allow create: if isAuthenticated(); // Anyone logged in can generate a log
-      allow read: if isAdmin();
+      allow create: if isAuthenticated();
+      allow read: if isSystemAdmin();
     }
 
     // Guidelines CMS Collections:

@@ -82,7 +82,16 @@ export interface GeoPoint {
 export interface SampleEvent {
   id: string;
   timestamp: string;
-  type: 'CREATED' | 'STATUS_CHANGE' | 'RESULT_ADDED' | 'RESULT_UPDATED' | 'LAB_CONFIRMATION' | 'NOTE_ADDED';
+  type:
+    | 'CREATED'
+    | 'STATUS_CHANGE'
+    | 'RESULT_ADDED'
+    | 'RESULT_UPDATED'
+    | 'LAB_CONFIRMATION'
+    | 'NOTE_ADDED'
+    | 'PUBLISHED_TO_MAP'
+    | 'UNPUBLISHED_FROM_MAP'
+    | 'LAB_REASSIGNED';
   user: string;
   description: string;
 }

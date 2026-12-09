@@ -19,6 +19,7 @@ import {
   LogIn
 } from 'lucide-react';
 import { AccessibilityWidget } from './AccessibilityWidget';
+import { formatLabDisplayName } from '../utils/labs';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -29,7 +30,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, role, isAdmin, isSampler } = useAuth();
+  const { user, isSystemAdmin, isLabManager, canAccessLabMonitor, assignedLab, isSampler } = useAuth();
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -51,7 +52,10 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   });
 
   // Helper to check if a route is active
-  const isActive = (path: string) => location.pathname === path;
+  const isActive = (path: string) =>
+    path === '/lab-monitor'
+      ? location.pathname.startsWith('/lab-monitor')
+      : location.pathname === path;
 
   const handleLogout = async () => {
     try {
@@ -63,12 +67,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   const navigation = [
-    { name: 'דף הבית', path: '/', icon: LayoutDashboard, show: true }, // Always show home
+    { name: 'דף הבית', path: '/', icon: LayoutDashboard, show: true },
     { name: 'דגימות חדשות', path: '/add-sample', icon: Plus, show: !!user && isSampler },
     { name: 'רשימת הדגימות', path: '/sample-list', icon: FileText, show: !!user && isSampler },
-    { name: 'מעקב מעבדה', subtitle: '(נדרשת הרשאה)', path: '/lab-monitor', icon: Beaker, show: !!user && isAdmin },
-    { name: 'ניהול משתמשים', path: '/users', icon: Users, show: !!user && isAdmin }, // Assuming users is admin only? The original code had it, keeping it.
-    { name: 'מפות ודוחות', path: '/reports', icon: ShieldCheck, show: !!user && isSampler }, // Assuming standard logged in users can see reports
+    { name: 'מעקב מעבדה', subtitle: isLabManager && assignedLab ? formatLabDisplayName(assignedLab) : '(נדרשת הרשאה)', path: '/lab-monitor', icon: Beaker, show: !!user && canAccessLabMonitor },
+    { name: 'ניהול משתמשים', path: '/users', icon: Users, show: !!user && isSystemAdmin },
+    { name: 'מפות ודוחות', path: '/reports', icon: ShieldCheck, show: !!user && isSampler },
   ];
 
   return (
@@ -166,7 +170,13 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                   <div className="mr-3 overflow-hidden">
                     <p className="text-xs font-bold text-slate-700 truncate">{user.email}</p>
                     <p className="text-[10px] text-slate-400 truncate">
-                      {isAdmin ? 'מנהל מערכת' : (isSampler ? 'דוגם' : 'אורח')}
+                      {isSystemAdmin
+                        ? 'מנהל מערכת'
+                        : isLabManager
+                        ? `מנהל מעבדה${assignedLab ? ` • ${formatLabDisplayName(assignedLab)}` : ' (ללא שיוך)'}`
+                        : isSampler
+                        ? 'דוגם שטח'
+                        : 'אורח'}
                     </p>
                   </div>
                 )}

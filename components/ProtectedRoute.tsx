@@ -1,13 +1,32 @@
-import React from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import React, { useRef, useEffect } from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 interface ProtectedRouteProps {
-    requiredRole?: 'sampler' | 'lab_admin';
+    requiredRole?: 'sampler' | 'lab_monitor' | 'system_admin';
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ requiredRole }) => {
-    const { user, role, loading } = useAuth();
+    const { user, loading, isSampler, canAccessLabMonitor, isSystemAdmin } = useAuth();
+    const location = useLocation();
+    const authorizedLabMonitorPathRef = useRef<string | null>(null);
+
+    const isCurrentlyAuthorized = (() => {
+        if (!user) return false;
+        if (!requiredRole) return true;
+        if (requiredRole === 'system_admin') return isSystemAdmin;
+        if (requiredRole === 'lab_monitor') return canAccessLabMonitor;
+        if (requiredRole === 'sampler') return isSampler;
+        return false;
+    })();
+
+    useEffect(() => {
+        if (requiredRole === 'lab_monitor' && isCurrentlyAuthorized) {
+            authorizedLabMonitorPathRef.current = location.pathname;
+        } else if (requiredRole !== 'lab_monitor') {
+            authorizedLabMonitorPathRef.current = null;
+        }
+    }, [requiredRole, isCurrentlyAuthorized, location.pathname]);
 
     if (loading) {
         return (
@@ -21,21 +40,16 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ requiredRole }) 
         return <Navigate to="/login" replace />;
     }
 
-    // If a specific role is required
-    if (requiredRole) {
-        if (requiredRole === 'lab_admin' && role !== 'lab_admin') {
-            // User is logged in but doesn't have the admin role -> unauthorized
-            return <Navigate to="/" replace />; // Or to an unauthorized page
+    if (!isCurrentlyAuthorized) {
+        // Keep LabDashboard mounted if permission was revoked while the user already had that exact Lab Monitor page open,
+        // so that an attempted save from the open window displays the explicit blocked-save error message clearly.
+        if (
+            requiredRole === 'lab_monitor' &&
+            authorizedLabMonitorPathRef.current === location.pathname
+        ) {
+            return <Outlet />;
         }
-        // Note: If requiredRole is 'sampler', both 'sampler' and 'lab_admin' should pass.
-        // However, my logic in AuthContext defines `isSampler` as true for both.
-        // So if using the context helpers is better:
-        // if (requiredRole === 'sampler' && !isSampler) ...
-        // But for simplicity here with straight role strings:
-
-        if (requiredRole === 'sampler' && role !== 'sampler' && role !== 'lab_admin') {
-            return <Navigate to="/" replace />;
-        }
+        return <Navigate to="/" replace />;
     }
 
     return <Outlet />;

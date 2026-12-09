@@ -1,24 +1,44 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { onAuthStateChanged, User, signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
+import { Sample } from '../types';
+import { isSameLab, LabIdentifier, normalizeLabName } from '../utils/labs';
 
-type UserRole = 'sampler' | 'lab_admin' | null;
+export type UserRole = 'sampler' | 'lab_admin' | 'system_admin' | null;
 
 interface AuthContextType {
     user: User | null;
     role: UserRole;
+    assignedLab: LabIdentifier | null;
+    fullName: string | null;
     loading: boolean;
+    /** True ONLY for system administrators (all labs + user management) */
+    isSystemAdmin: boolean;
+    /** Alias kept strictly equal to isSystemAdmin so lab managers never inherit system-wide admin actions */
     isAdmin: boolean;
+    /** True for lab managers restricted to a specific assignedLab */
+    isLabManager: boolean;
+    /** True for users allowed into the Lab Monitor route (system_admin or lab_admin) */
+    canAccessLabMonitor: boolean;
+    /** True for authenticated users allowed to submit field samples and view standard lists */
     isSampler: boolean;
+    /** Checks whether the current user is authorized to view/edit a sample in Lab Monitor */
+    canManageSample: (sample?: Pick<Sample, 'lab'> | null) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType>({
     user: null,
     role: null,
+    assignedLab: null,
+    fullName: null,
     loading: true,
+    isSystemAdmin: false,
     isAdmin: false,
+    isLabManager: false,
+    canAccessLabMonitor: false,
     isSampler: false,
+    canManageSample: () => false,
 });
 
 export const useAuth = () => useContext(AuthContext);
@@ -26,95 +46,159 @@ export const useAuth = () => useContext(AuthContext);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [role, setRole] = useState<UserRole>(null);
+    const [assignedLab, setAssignedLab] = useState<LabIdentifier | null>(null);
+    const [fullName, setFullName] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-            if (currentUser) {
-                // 1. Safety Check: Email must exist
-                if (!currentUser.email) {
-                    await signOut(auth);
-                    setUser(null);
-                    setRole(null);
-                    setLoading(false);
-                    return;
-                }
+        let whitelistUnsubscribe: (() => void) | null = null;
 
-                try {
-                    // 2. Check Whitelist (Wait before setting User state!)
-                    // IMPORTANT: Firestore document IDs are case-sensitive. 
-                    // We assume the admin stored emails in LOWERCASE in the 'whitelist' collection.
-                    const emailKey = currentUser.email.trim().toLowerCase();
-                    const whitelistDoc = await getDoc(doc(db, 'whitelist', emailKey));
+        const cleanupWhitelist = () => {
+            if (whitelistUnsubscribe) {
+                whitelistUnsubscribe();
+                whitelistUnsubscribe = null;
+            }
+        };
 
-                    if (!whitelistDoc.exists()) {
-                        console.warn('User not in whitelist:', emailKey);
-                        alert(`Access Denied: The email ${emailKey} is not authorized. Please contact an administrator.`);
-                        await signOut(auth); // Log out from Firebase SDK
-                        setUser(null);
+        const unsubscribeAuth = onAuthStateChanged(auth, async (currentUser) => {
+            cleanupWhitelist();
+
+            if (!currentUser) {
+                setUser(null);
+                setRole(null);
+                setAssignedLab(null);
+                setFullName(null);
+                setLoading(false);
+                return;
+            }
+
+            if (!currentUser.email) {
+                await signOut(auth);
+                setUser(null);
+                setRole(null);
+                setAssignedLab(null);
+                setFullName(null);
+                setLoading(false);
+                return;
+            }
+
+            const emailKey = currentUser.email.trim().toLowerCase();
+            const isOwner = emailKey === 'ohad126@gmail.com';
+            let isFirstSnapshot = true;
+
+            whitelistUnsubscribe = onSnapshot(
+                doc(db, 'whitelist', emailKey),
+                async (whitelistSnap) => {
+                    if (!whitelistSnap.exists() && !isOwner) {
+                        if (isFirstSnapshot) {
+                            console.warn('User not in whitelist:', emailKey);
+                            alert(`הגישה נדחתה: הכתובת ${emailKey} אינה מורשית במערכת. יש לפנות למנהל המערכת.`);
+                            await signOut(auth);
+                            setUser(null);
+                        }
+                        // If removed while session is open, revoke role/lab immediately so open screens block saves cleanly
                         setRole(null);
+                        setAssignedLab(null);
+                        setFullName(null);
                         setLoading(false);
+                        isFirstSnapshot = false;
                         return;
                     }
 
-                    // 3. User is Verified -> Now we can update state
                     setUser(currentUser);
 
-                    const whitelistData = whitelistDoc.data();
-                    const assignedRole = whitelistData.role as UserRole || 'sampler';
+                    const whitelistData = whitelistSnap.exists() ? whitelistSnap.data() : {};
+                    const rawRole = (whitelistData.role as UserRole) || 'sampler';
+                    const effectiveRole: UserRole = isOwner ? 'system_admin' : rawRole;
+                    const effectiveLab: LabIdentifier | null =
+                        effectiveRole === 'lab_admin'
+                            ? normalizeLabName(whitelistData.assignedLab)
+                            : null;
 
-                    // 4. Fetch or Create User Profile for Metadata
-                    const userDocRef = doc(db, 'users', currentUser.uid);
-                    const userDoc = await getDoc(userDocRef);
+                    setRole(effectiveRole);
+                    setAssignedLab(effectiveLab);
+                    setFullName(whitelistData.fullName || null);
 
-                    // SYNC: If user doc doesn't exist or role is outdated, update it.
-                    // The new firestore.rules allow this write if it matches the whitelist.
-                    if (!userDoc.exists() || userDoc.data().role !== assignedRole) {
-                        console.log('Syncing user profile with whitelist role:', assignedRole);
+                    // Sync user metadata profile on initial login or change (non-blocking)
+                    if (whitelistSnap.exists()) {
                         try {
-                            await setDoc(userDocRef, {
-                                email: currentUser.email,
-                                role: assignedRole,
-                                lastLogin: new Date().toISOString()
-                            }, { merge: true });
-                        } catch (e) {
-                            console.error('Failed to sync user profile:', e);
-                            // We continue anyway, as the rules might now allow partial access via whitelist check
+                            const userDocRef = doc(db, 'users', currentUser.uid);
+                            const userDoc = await getDoc(userDocRef);
+                            const storedRole = userDoc.exists() ? userDoc.data().role : undefined;
+                            const storedLab = userDoc.exists() ? (userDoc.data().assignedLab ?? null) : undefined;
+                            const whitelistLab = whitelistData.assignedLab ?? null;
+
+                            if (!userDoc.exists() || storedRole !== rawRole || storedLab !== whitelistLab) {
+                                await setDoc(
+                                    userDocRef,
+                                    {
+                                        email: currentUser.email,
+                                        role: rawRole,
+                                        assignedLab: whitelistLab,
+                                        lastLogin: new Date().toISOString(),
+                                    },
+                                    { merge: true }
+                                );
+                            }
+                        } catch (syncErr) {
+                            console.warn('Non-fatal user profile sync warning:', syncErr);
                         }
                     }
 
-                    // SUPER ADMIN OVERRIDE
-                    if (emailKey === 'ohad126@gmail.com') {
-                        setRole('lab_admin');
-                    } else {
-                        // Use the assigned role from whitelist (which is now also in 'users' doc)
-                        setRole(assignedRole);
-                    }
-                } catch (error) {
+                    setLoading(false);
+                    isFirstSnapshot = false;
+                },
+                async (error) => {
                     console.error('Error verifying whitelist:', error);
-                    alert('Authentication Error. Please try again.');
-                    await signOut(auth);
-                    setUser(null);
+                    if (isFirstSnapshot) {
+                        alert('שגיאת אימות מול השרת. נא לנסות שנית.');
+                        await signOut(auth);
+                        setUser(null);
+                    }
                     setRole(null);
+                    setAssignedLab(null);
+                    setFullName(null);
+                    setLoading(false);
+                    isFirstSnapshot = false;
                 }
-            } else {
-                // Not authenticated
-                setUser(null);
-                setRole(null);
-            }
-
-            setLoading(false);
+            );
         });
 
-        return () => unsubscribe();
+        return () => {
+            cleanupWhitelist();
+            unsubscribeAuth();
+        };
     }, []);
 
-    const value = {
+    const isSystemAdmin = role === 'system_admin';
+    const isLabManager = role === 'lab_admin';
+    const canAccessLabMonitor = isSystemAdmin || isLabManager;
+    const isSampler = role === 'sampler' || role === 'lab_admin' || role === 'system_admin';
+
+    const canManageSample = useCallback(
+        (sample?: Pick<Sample, 'lab'> | null): boolean => {
+            if (!sample) return false;
+            if (isSystemAdmin) return true;
+            if (isLabManager && assignedLab) {
+                return isSameLab(sample.lab, assignedLab);
+            }
+            return false;
+        },
+        [isSystemAdmin, isLabManager, assignedLab]
+    );
+
+    const value: AuthContextType = {
         user,
         role,
+        assignedLab,
+        fullName,
         loading,
-        isAdmin: role === 'lab_admin',
-        isSampler: role === 'sampler' || role === 'lab_admin', // Admins can do everything samplers can
+        isSystemAdmin,
+        isAdmin: isSystemAdmin,
+        isLabManager,
+        canAccessLabMonitor,
+        isSampler,
+        canManageSample,
     };
 
     return (

@@ -26,6 +26,7 @@ import { useBioshield } from '../context/BioshieldContext';
 import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/dateFormatter';
 import { CITIES } from '../cities';
+import { LAB_OPTIONS_LIST, formatLabDisplayName } from '../utils/labs';
 
 const REGION_CENTERS = [
   { region: Region.ARAVA, lat: 30.2, lng: 35.1 },
@@ -66,7 +67,7 @@ interface SampleListProps {
 
 export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
     const { selectedSampleId, selectSample, deleteSample, updateSample } = useBioshield();
-    const { isAdmin, user } = useAuth(); // Added user for super-admin check
+    const { isSystemAdmin, canManageSample } = useAuth();
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('ALL');
     const [filterPathogen, setFilterPathogen] = useState<string>('ALL');
@@ -185,6 +186,24 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                 );
             }
 
+            if (field === 'lab') {
+                return (
+                    <div>
+                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-1">{label}</p>
+                        <select
+                            className="w-full bg-blue-50/50 border border-blue-200 rounded-lg px-2 py-1 text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                            value={(editFormData.lab as string) || ''}
+                            onChange={e => setEditFormData(prev => ({ ...prev, lab: e.target.value }))}
+                        >
+                            <option value="">בחר מעבדה יעד...</option>
+                            {LAB_OPTIONS_LIST.map(opt => (
+                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                        </select>
+                    </div>
+                );
+            }
+
             if (field === 'municipality') {
                 return (
                     <div>
@@ -216,7 +235,9 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
             );
         }
         // Fallback to static display
-        const val = selectedDetailedSample ? selectedDetailedSample[field] : '-';
+        const val = selectedDetailedSample
+            ? (field === 'lab' ? formatLabDisplayName(selectedDetailedSample.lab) : selectedDetailedSample[field])
+            : '-';
         return <DetailItem label={label} value={String(val || '-')} />;
     };
 
@@ -414,9 +435,9 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                         )}
                                     </div>
 
-                                    {/* Action Buttons */}
+                                    {/* Action Buttons — Full Edit & Delete strictly restricted to System Admin */}
                                     <div className="flex gap-3 items-center">
-                                        {(isAdmin || user?.email === 'ohad126@gmail.com') && (
+                                        {isSystemAdmin && (
                                             isEditing ? (
                                                 <>
                                                     <button
@@ -445,17 +466,16 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                             )
                                         )}
 
-                                        {/* Original Delete Button (Only Show if NOT editing to save space, or keep it?) */}
-                                        {(!isEditing && (isAdmin || user?.email === 'ohad126@gmail.com')) && (
+                                        {(!isEditing && isSystemAdmin) && (
                                             <button
                                                 onClick={() => {
-                                                    if (window.confirm('Are you sure you want to delete this sample? This action cannot be undone.')) {
+                                                    if (window.confirm('האם אתה בטוח שברצונך למחוק דגימה זו? פעולה זו אינה ניתנת לביטול.')) {
                                                         deleteSample(selectedDetailedSample.id);
                                                         handleSelectSample(null);
                                                     }
                                                 }}
                                                 className="p-3 bg-red-50 hover:bg-red-100 text-red-600 rounded-2xl flex items-center gap-2 border border-red-100 transition-colors"
-                                                title="מחיקת דגימה (מנהל בלבד)"
+                                                title="מחיקת דגימה (מנהל מערכת בלבד)"
                                             >
                                                 <Trash2 className="w-5 h-5" />
                                             </button>
@@ -464,7 +484,7 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                 </div>
 
                                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
-                                    <div className={`${(isAdmin || user?.email === 'ohad126@gmail.com') ? 'lg:col-span-2' : 'lg:col-span-3'} space-y-10`}>
+                                    <div className={`${(isSystemAdmin || canManageSample(selectedDetailedSample)) ? 'lg:col-span-2' : 'lg:col-span-3'} space-y-10`}>
                                         <div>
                                             <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
                                                 <ClipboardList className="w-4 h-4" />
@@ -683,7 +703,7 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                             </div>
 
                                             {/* 2. Advanced Lab Tests / Field Trials */}
-                                            {(isAdmin || user?.email === 'ohad126@gmail.com') && (
+                                            {(isSystemAdmin || canManageSample(selectedDetailedSample)) && (
                                                 <div>
                                                     <h5 className="text-xs font-bold text-slate-500 mb-3 flex items-center gap-1.5">
                                                         <Sprout className="w-3.5 h-3.5 text-green-600 animate-pulse" />
@@ -759,8 +779,8 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                         </div>
                                      </div>
 
-                                    {/* Audit Trail (Right Col) - Admins Only */}
-                                    {(isAdmin || user?.email === 'ohad126@gmail.com') && (
+                                    {/* Audit Trail (Right Col) - System Admin or Authorized Lab Manager for this sample */}
+                                    {(isSystemAdmin || canManageSample(selectedDetailedSample)) && (
                                         <div>
                                             <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
                                                 <Activity className="w-4 h-4" />

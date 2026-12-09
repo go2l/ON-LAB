@@ -5,7 +5,6 @@ import { FieldIntake } from './components/FieldIntake';
 import { LabDashboard } from './components/LabDashboard';
 import { SampleList } from './components/SampleList';
 import { BioshieldProvider, useBioshield } from './context/BioshieldContext';
-import { LandingPage } from './components/LandingPage';
 import { ReportsDashboard } from './components/ReportsDashboard';
 import { GuidelinesPage } from './components/GuidelinesPage';
 import { AuthProvider } from './context/AuthContext';
@@ -46,15 +45,15 @@ function AppRoutes() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/guidelines" element={<GuidelinesPage onBack={() => window.history.back()} />} />
 
-            {/* Sampler Routes */}
+            {/* Sampler Routes (accessible to sampler, lab_admin, system_admin) */}
             <Route element={<ProtectedRoute requiredRole="sampler" />}>
               <Route path="/add-sample" element={<FieldIntake onSave={addSample} />} />
               <Route path="/sample-list" element={<SampleList samples={samples} />} />
               <Route path="/reports" element={<ReportsDashboard samples={samples} results={results} />} />
             </Route>
 
-            {/* Admin Routes */}
-            <Route element={<ProtectedRoute requiredRole="lab_admin" />}>
+            {/* Lab Monitor Routes (accessible to lab_admin for their assigned lab, and system_admin for all labs) */}
+            <Route element={<ProtectedRoute requiredRole="lab_monitor" />}>
               <Route path="/lab-monitor" element={
                 <LabDashboard
                   samples={samples}
@@ -62,7 +61,17 @@ function AppRoutes() {
                   onSaveResult={addResult}
                 />
               } />
+              <Route path="/lab-monitor/:sampleId" element={
+                <LabDashboard
+                  samples={samples}
+                  onUpdateStatus={updateStatus}
+                  onSaveResult={addResult}
+                />
+              } />
+            </Route>
 
+            {/* System Admin Only Routes */}
+            <Route element={<ProtectedRoute requiredRole="system_admin" />}>
               <Route path="/users" element={<UsersManagement />} />
               <Route path="/admin/logs" element={<ActivityLogPage />} />
             </Route>
