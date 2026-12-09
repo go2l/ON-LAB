@@ -3,6 +3,7 @@ import { Sample, SensitivityTest, ResistanceCategory, SampleStatus } from '../ty
 import * as XLSX from 'xlsx';
 import { formatDate } from '../utils/dateFormatter';
 import { ACTIVE_INGREDIENTS } from '../constants';
+import { getActiveSensitivityTests } from '../utils/matrixEngine';
 import {
     FileSpreadsheet,
     Plus,
@@ -80,10 +81,10 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
 
     // 4. Data Generation Helpers
     const generateSheetData = (sheet: SheetConfig) => {
-        // Find all unique materials AND dosages that were actually tested
+        // Find all unique materials AND dosages that were actually tested (active non-cancelled tests)
         const testedTestsMap = new Map<string, { material: string, dosage: string }>();
         filteredSamples.forEach(s => {
-            (s.results || []).forEach(t => {
+            getActiveSensitivityTests(s.results).forEach(t => {
                 const key = `${t.material}|${t.dosage}`;
                 if (!testedTestsMap.has(key)) {
                     testedTestsMap.set(key, { material: t.material, dosage: t.dosage });
@@ -95,7 +96,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
         switch (sheet.type) {
             case 'SAMPLES_FULL':
                 return filteredSamples.map(sample => {
-                    const sampleResults = sample.results || [];
+                    const sampleResults = getActiveSensitivityTests(sample.results);
                     const worst = sampleResults.find(t => t.category === ResistanceCategory.R) ? 'R' :
                         sampleResults.find(t => t.category === ResistanceCategory.T) ? 'T' : '';
 
@@ -138,7 +139,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
 
             case 'LAB_RESULTS':
                 return filteredSamples.flatMap(sample => {
-                    const sampleRes = sample.results || [];
+                    const sampleRes = getActiveSensitivityTests(sample.results);
                     return sampleRes.map(test => ({
                         'מזהה דגימה': sample.internalId,
                         'חומר': test.material,
@@ -181,7 +182,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
                     const group = groups.get(key);
                     group.total++;
 
-                    const sampleResults = s.results || [];
+                    const sampleResults = getActiveSensitivityTests(s.results);
                     let isAnyResistant = false;
 
                     sampleResults.forEach(test => {

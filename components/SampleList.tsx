@@ -27,6 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/dateFormatter';
 import { CITIES } from '../cities';
 import { LAB_OPTIONS_LIST, formatLabDisplayName } from '../utils/labs';
+import { getActiveSensitivityTests } from '../utils/matrixEngine';
 
 const REGION_CENTERS = [
   { region: Region.ARAVA, lat: 30.2, lng: 35.1 },
@@ -680,16 +681,16 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                                 תוצאות מעבדה וממצאים
                                             </h4>
                                             
-                                            {/* 1. Sensitivity Tests */}
+                                            {/* 1. Sensitivity Tests (Active non-cancelled tests) */}
                                             <div className="mb-6">
                                                 <h5 className="text-xs font-bold text-slate-500 mb-3">בדיקות רגישות (צלחות פטרי):</h5>
-                                                {selectedDetailedSample.results && selectedDetailedSample.results.length > 0 ? (
+                                                {getActiveSensitivityTests(selectedDetailedSample.results).length > 0 ? (
                                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                                        {selectedDetailedSample.results.map(test => (
+                                                        {getActiveSensitivityTests(selectedDetailedSample.results).map(test => (
                                                             <div key={test.id} className="bg-white border border-slate-100 p-4 rounded-2xl flex justify-between items-center shadow-sm">
                                                                 <div>
                                                                     <span className="font-black text-slate-800 block text-sm">{test.material}</span>
-                                                                    <span className="text-xs text-slate-400 font-bold">{test.dosage} PPM</span>
+                                                                    <span className="text-xs text-slate-400 font-bold">{test.dosage} {test.unit || 'PPM'}</span>
                                                                 </div>
                                                                 <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
                                                                     {test.category}

@@ -8,7 +8,8 @@ import {
   SampleStatus,
   SensitivityTest,
   FieldTrialTest,
-  TrialConclusion
+  TrialConclusion,
+  LabEditLock
 } from '../types';
 import { useBioshield } from '../context/BioshieldContext';
 import { useAuth } from '../context/AuthContext';
@@ -24,9 +25,17 @@ import {
   isBarIlanPresetMaterial,
   isKnownLab,
   isSameLab,
+  isUserExposedToLabMatrix,
   normalizeLabName
 } from '../utils/labs';
+import { getActiveSensitivityTests } from '../utils/matrixEngine';
+import {
+  formatActiveLockMessage,
+  isLockActive,
+  subscribeToLabLock
+} from '../utils/labLockService';
 import { BarIlanMaterialSelect } from './BarIlanMaterialSelect';
+import { LabMatrixView } from './matrix/LabMatrixView';
 import {
   Beaker,
   FlaskConical,
@@ -47,7 +56,8 @@ import {
   ArrowLeftRight,
   X,
   CheckCircle2,
-  Lock
+  Lock,
+  Table2
 } from 'lucide-react';
 
 interface LabDashboardProps {
@@ -58,7 +68,8 @@ interface LabDashboardProps {
     result: SensitivityTest[],
     newStatus?: SampleStatus,
     labStatus?: 'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי',
-    fieldTrials?: FieldTrialTest[]
+    fieldTrials?: FieldTrialTest[],
+    expectedRevision?: number
   ) => Promise<void>;
 }
 
@@ -140,6 +151,12 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   }, [isSystemAdmin, isLabManager, assignedLab, labScopedSamples, scopedLoading, samples]);
 
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
+  const canViewMatrix = useMemo(() => isUserExposedToLabMatrix(user?.email), [user?.email]);
+  const [workspaceTab, setWorkspaceTab] = useState<'manual' | 'matrix'>(() =>
+    searchParams.get('tab') === 'matrix' ? 'matrix' : 'manual'
+  );
+  const effectiveWorkspaceTab: 'manual' | 'matrix' = canViewMatrix ? workspaceTab : 'manual';
+  const [selectedSampleLabLock, setSelectedSampleLabLock] = useState<LabEditLock | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'active' | 'archived'>('active');
   const [filterLab, setFilterLab] = useState<string>('ALL');
@@ -301,9 +318,26 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     }
   }, [samples, canManageSample]);
 
+  // Subscribe to the selected sample's lab lock so Manual Mode warns immediately if Matrix is locked
+  useEffect(() => {
+    if (!selectedSample || !selectedSample.lab) {
+      setSelectedSampleLabLock(null);
+      return;
+    }
+    const unsub = subscribeToLabLock(selectedSample.lab, (lck) => {
+      setSelectedSampleLabLock(lck);
+    });
+    return () => unsub();
+  }, [selectedSample?.id, selectedSample?.lab]);
+
+  const activeMatrixLockOnSelectedSample = useMemo(
+    () => (isLockActive(selectedSampleLabLock) ? selectedSampleLabLock : null),
+    [selectedSampleLabLock]
+  );
+
   useEffect(() => {
     if (selectedSample) {
-      const existingTests = selectedSample.results || [];
+      const existingTests = getActiveSensitivityTests(selectedSample.results);
       setSensitivityTests([...existingTests]);
       setLabStatus(selectedSample.labStatus || 'פעילה');
       setFieldTrials(selectedSample.fieldTrials || []);
@@ -649,7 +683,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
         sensitivityTests,
         newStatus,
         labStatus,
-        fieldTrials
+        fieldTrials,
+        selectedSample.resultsRevision
       );
       showSuccessBanner('נתוני המעבדה, תוצאות הבדיקות וניסויי הצמח נשמרו בהצלחה.');
     } catch (err: any) {
@@ -962,33 +997,64 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
           </div>
         </div>
 
-        {/* Summary Counters */}
-        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-          {isSystemAdmin ? (
-            <>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
-                בר אילן: {barIlanCount}
-              </span>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
-                תחנת עדן: {edenCount}
-              </span>
-              {unassignedSamplesCount > 0 && (
-                <span className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  ללא שיוך תקין: {unassignedSamplesCount}
-                </span>
-              )}
-            </>
-          ) : (
-            <>
-              <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-100">
-                פעילות: {activeCount}
-              </span>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-600 border border-slate-200">
-                בארכיון: {archivedCount}
-              </span>
-            </>
+        {/* Workspace Mode Switcher (exposed strictly to ohad126@gmail.com) + Summary Counters */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {canViewMatrix && (
+            <div className="inline-flex p-1 bg-slate-100 rounded-2xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('manual')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all ${
+                  effectiveWorkspaceTab === 'manual'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                תור עבודה והזנה ידנית
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceTab('matrix')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all ${
+                  effectiveWorkspaceTab === 'matrix'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Table2 className="w-4 h-4" />
+                מטריצת תוצאות מעבדה
+              </button>
+            </div>
           )}
+
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            {isSystemAdmin ? (
+              <>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
+                  בר אילן: {barIlanCount}
+                </span>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-700 border border-slate-200">
+                  תחנת עדן: {edenCount}
+                </span>
+                {unassignedSamplesCount > 0 && (
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    ללא שיוך תקין: {unassignedSamplesCount}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-100">
+                  פעילות: {activeCount}
+                </span>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-50 text-slate-600 border border-slate-200">
+                  בארכיון: {archivedCount}
+                </span>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1010,6 +1076,20 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Active Matrix Edit Lock Warning when in Manual Mode (Section 11) */}
+      {effectiveWorkspaceTab === 'manual' && activeMatrixLockOnSelectedSample && (
+        <div
+          role="alert"
+          data-testid="manual-matrix-locked-banner"
+          className="bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 flex items-center gap-3 shadow-sm animate-fade-in"
+        >
+          <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+          <div className="text-xs md:text-sm font-black">
+            {formatActiveLockMessage(activeMatrixLockOnSelectedSample)} שמירת תוצאות דרך הטופס הידני במעבדה זו חסומה עד לשחרור הנעילה במטריצה.
+          </div>
         </div>
       )}
 
@@ -1055,6 +1135,15 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
         </div>
       )}
 
+      {canViewMatrix && effectiveWorkspaceTab === 'matrix' ? (
+        <LabMatrixView
+          samples={authorizedSamples}
+          onInspectUnassignedInManual={() => {
+            setFilterLab('UNASSIGNED');
+            setWorkspaceTab('manual');
+          }}
+        />
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Sidebar: Specimen Queue */}
         <div className="lg:col-span-4 space-y-6">
@@ -2357,6 +2446,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Explicit, Documented Lab Reassignment Modal (System Admin ONLY) */}
       {isSystemAdmin && isReassignModalOpen && selectedSample && (

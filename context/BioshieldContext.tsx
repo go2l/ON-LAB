@@ -9,17 +9,35 @@ import {
     getDoc,
     getDocFromServer,
     query,
-    orderBy
+    orderBy,
+    runTransaction,
+    serverTimestamp,
 } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
-import { Sample, SampleStatus, SampleEvent, SensitivityTest, FieldTrialTest } from '../types';
+import {
+    LabEditLock,
+    LabSaveBatch,
+    Sample,
+    SampleStatus,
+    SampleEvent,
+    SavedTestDelta,
+    SensitivityTest,
+    FieldTrialTest,
+} from '../types';
 import { logActivity } from '../utils/logging';
 import {
     LabIdentifier,
     formatLabDisplayName,
+    getLabDocKey,
     isSameLab,
-    normalizeLabName
+    normalizeLabName,
 } from '../utils/labs';
+import {
+    formatActiveLockMessage,
+    isLockActive,
+} from '../utils/labLockService';
+import { recordStandaloneLabAuditEvent } from '../utils/labPersistenceService';
+import { getActiveSensitivityTests } from '../utils/matrixEngine';
 
 const OWNER_EMAIL = 'ohad126@gmail.com';
 
@@ -37,7 +55,8 @@ interface BioshieldContextType {
         results: SensitivityTest[],
         newStatus?: SampleStatus,
         labStatus?: 'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי',
-        fieldTrials?: FieldTrialTest[]
+        fieldTrials?: FieldTrialTest[],
+        expectedRevision?: number
     ) => Promise<void>;
     selectedSampleId: string | null;
     selectSample: (id: string | null) => void;
@@ -59,12 +78,17 @@ async function fetchLiveDoc(docRef: ReturnType<typeof doc>) {
 }
 
 function translateWriteError(err: any): Error {
-    if (err instanceof Error && err.name === 'LabPermissionError') {
+    if (
+        err instanceof Error &&
+        (err.name === 'LabPermissionError' ||
+            err.name === 'LabLockConflictError' ||
+            err.name === 'ConcurrencyConflictError')
+    ) {
         return err;
     }
     if (err?.code === 'permission-denied') {
         const permErr = new Error(
-            'השמירה נחסמה על ידי השרת: אין לך הרשאת עריכה עדכנית לדגימה זו (ייתכן שהרשאותיך או שיוך המעבדה השתנו). הנתונים הקיימים לא נפגעו.'
+            'השמירה נחסמה על ידי השרת: אין הרשאת עריכה עדכנית או שהמעבדה נעולה כעת לעריכה במטריצת התוצאות. הנתונים הקיימים לא נפגעו.'
         );
         permErr.name = 'LabPermissionError';
         return permErr;
@@ -76,6 +100,14 @@ function createPermissionError(message: string): Error {
     const err = new Error(message);
     err.name = 'LabPermissionError';
     return err;
+}
+
+function generateId(prefix: string): string {
+    const rnd =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return `${prefix}-${rnd}`;
 }
 
 export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -98,10 +130,11 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
 
                 setSamples(fetchedSamples);
 
+                // Expose ONLY active (non-cancelled) results to map/reports consumers
                 const extractedResults: Record<string, SensitivityTest[]> = {};
                 fetchedSamples.forEach((s) => {
                     if (s.results) {
-                        extractedResults[s.id] = s.results;
+                        extractedResults[s.id] = getActiveSensitivityTests(s.results);
                     }
                 });
                 setResults(extractedResults);
@@ -118,12 +151,6 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         setSelectedSampleId(id);
     };
 
-    /**
-     * Live server-backed authorization check executed before EVERY sample mutation.
-     * Verifies BOTH:
-     *   1. The user's current role & assignedLab in Firestore `whitelist/{email}`
-     *   2. The sample's current `lab` in Firestore `samples/{sampleId}`
-     */
     const verifyLiveSampleWriteAccess = async (
         sampleId: string,
         options: { requireSystemAdmin?: boolean } = {}
@@ -131,6 +158,8 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         liveSample: Sample;
         isSystemAdmin: boolean;
         actorLabel: string;
+        actorUid: string;
+        actorEmail: string;
     }> => {
         const currentUser = auth.currentUser;
         if (!currentUser || !currentUser.email) {
@@ -186,7 +215,13 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             }
         }
 
-        return { liveSample, isSystemAdmin: isSysAdmin, actorLabel };
+        return {
+            liveSample,
+            isSystemAdmin: isSysAdmin,
+            actorLabel,
+            actorUid: currentUser.uid,
+            actorEmail: emailKey,
+        };
     };
 
     const addSample = async (
@@ -237,7 +272,8 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             isArchived: false,
             history: [initialEvent],
             pesticideHistory: newSampleData.pesticideHistory || [],
-            results: []
+            results: [],
+            resultsRevision: 0,
         };
 
         try {
@@ -272,7 +308,9 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
 
             await updateDoc(sampleRef, {
                 status,
-                history: updatedHistory
+                history: updatedHistory,
+                editSource: 'MANUAL_FORM',
+                lastLockToken: null,
             });
             await logActivity('UPDATE_STATUS', {
                 sampleId: id,
@@ -290,7 +328,11 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         try {
             const { liveSample } = await verifyLiveSampleWriteAccess(id);
             const sampleRef = doc(db, 'samples', id);
-            await updateDoc(sampleRef, { isArchived });
+            await updateDoc(sampleRef, {
+                isArchived,
+                editSource: 'MANUAL_FORM',
+                lastLockToken: null,
+            });
             await logActivity('TOGGLE_ARCHIVE', {
                 sampleId: id,
                 internalId: liveSample.internalId,
@@ -350,10 +392,11 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
 
             const updatedHistory = [...(liveSample.history || []), reassignEvent];
 
-            // Update ONLY `lab` and `history` so all test results, field trials, notes, status & archive flags remain 100% untouched
             await updateDoc(doc(db, 'samples', sampleId), {
                 lab: normalizedNewLab,
-                history: updatedHistory
+                history: updatedHistory,
+                editSource: 'MANUAL_FORM',
+                lastLockToken: null,
             });
 
             await logActivity('REASSIGN_SAMPLE_LAB', {
@@ -369,274 +412,653 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
     };
 
+    /**
+     * Manual Form result saving — atomically coordinated with Matrix edit locks, optimistic concurrency,
+     * server timestamps, soft-cancellation history, and 1-step rollback batches (`lab_save_batches`).
+     */
     const addResult = async (
         sampleId: string,
         newResults: SensitivityTest[],
         newStatus?: SampleStatus,
         labStatus?: 'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי',
-        fieldTrials?: FieldTrialTest[]
+        fieldTrials?: FieldTrialTest[],
+        expectedRevision?: number
     ) => {
+        const preCheck = await verifyLiveSampleWriteAccess(sampleId);
+        const { actorLabel, actorUid, actorEmail, isSystemAdmin } = preCheck;
+        const manualBatchId = generateId('mbat');
+
+        const sanitize = (obj: any): any => {
+            if (obj === null || obj === undefined || typeof obj !== 'object') return obj;
+            if (Array.isArray(obj)) return obj.map(sanitize);
+            const newObj: Record<string, any> = {};
+            Object.keys(obj).forEach((key) => {
+                newObj[key] = obj[key] === undefined ? null : sanitize(obj[key]);
+            });
+            return newObj;
+        };
+
         try {
-            const { liveSample, actorLabel } = await verifyLiveSampleWriteAccess(sampleId);
+            let logAction = 'UPDATE_RESULTS';
+            const logDetails: Record<string, any> = { sampleId };
 
-            const sanitize = (obj: any): any => {
-                const newObj = { ...obj };
-                Object.keys(newObj).forEach((key) => {
-                    if (newObj[key] === undefined) {
-                        newObj[key] = null;
+            await runTransaction(db, async (tx) => {
+                const sampleRef = doc(db, 'samples', sampleId);
+                const sampleSnap = await tx.get(sampleRef);
+                if (!sampleSnap.exists()) {
+                    throw createPermissionError('הדגימה המבוקשת לא נמצאה במערכת.');
+                }
+                const liveSample = { id: sampleSnap.id, ...sampleSnap.data() } as Sample;
+                const canonicalLab = normalizeLabName(liveSample.lab);
+                const labKey = getLabDocKey(canonicalLab);
+
+                // Re-verify live whitelist inside transaction
+                if (actorEmail !== OWNER_EMAIL) {
+                    const wlSnap = await tx.get(doc(db, 'whitelist', actorEmail));
+                    if (!wlSnap.exists()) {
+                        throw createPermissionError('השמירה נחסמה: הרשאת המשתמש הוסרה.');
                     }
-                });
-                return newObj;
-            };
+                    const wl = wlSnap.data();
+                    if (
+                        wl.role !== 'system_admin' &&
+                        (wl.role !== 'lab_admin' || !canonicalLab || !isSameLab(wl.assignedLab, canonicalLab))
+                    ) {
+                        throw createPermissionError(
+                            'השמירה נחסמה: הרשאותיך או שיוך המעבדה השתנו בזמן שהמסך היה פתוח.'
+                        );
+                    }
+                }
 
-            const oldResults = liveSample.results || [];
-            const oldResultsMap = new Map<string, SensitivityTest>(oldResults.map((r) => [r.id, r]));
+                // Section 11: Block manual form saves whenever the lab's Matrix is actively locked!
+                if (labKey) {
+                    const lockSnap = await tx.get(doc(db, 'lab_locks', labKey));
+                    if (lockSnap.exists()) {
+                        const lock = lockSnap.data() as LabEditLock;
+                        if (isLockActive(lock)) {
+                            const lockErr = new Error(
+                                `השמירה דרך הטופס הידני חסומה כעת: ${formatActiveLockMessage(lock)}`
+                            );
+                            lockErr.name = 'LabLockConflictError';
+                            throw lockErr;
+                        }
+                    }
+                }
 
-            const addedTests: SensitivityTest[] = [];
-            const updatedTests: SensitivityTest[] = [];
+                // Check for unresolved partial save batch in this lab
+                if (labKey) {
+                    // Optimistic revision check if caller supplied expectedRevision
+                    const currentRev = liveSample.resultsRevision ?? 0;
+                    if (expectedRevision !== undefined && currentRev !== expectedRevision) {
+                        const revErr = new Error(
+                            `נתוני הבדיקות של דגימה ${liveSample.internalId} עודכנו במקביל מחלון אחר. רענן את הדגימה לפני שמירה.`
+                        );
+                        revErr.name = 'ConcurrencyConflictError';
+                        throw revErr;
+                    }
+                }
 
-            const sanitizedResults = newResults.map((r) => sanitize(r) as SensitivityTest);
+                logDetails.internalId = liveSample.internalId;
+                logDetails.lab = liveSample.lab;
 
-            sanitizedResults.forEach((newTest) => {
-                const oldTest = oldResultsMap.get(newTest.id);
-                if (!oldTest) {
-                    addedTests.push(newTest);
-                } else {
+                const allExistingTests = liveSample.results || [];
+                const previouslyCancelledTests = allExistingTests.filter((t) => !!t.isCancelled);
+                const oldActiveTests = allExistingTests.filter((t) => !t.isCancelled);
+                const oldActiveMap = new Map<string, SensitivityTest>(
+                    oldActiveTests.map((r) => [r.id, r])
+                );
+
+                const incomingActive = newResults
+                    .filter((r) => !r.isCancelled)
+                    .map((r) => sanitize(r) as SensitivityTest);
+                const incomingIds = new Set(incomingActive.map((r) => r.id));
+
+                const nextServerMeta: Record<string, any> = { ...(liveSample.testServerMeta || {}) };
+                const deltas: SavedTestDelta[] = [];
+                const perTestAuditDocs: Array<{ id: string; data: Record<string, any> }> = [];
+
+                const addedTests: SensitivityTest[] = [];
+                const updatedTests: SensitivityTest[] = [];
+                const newlyCancelledTests: SensitivityTest[] = [];
+
+                const finalActiveTests: SensitivityTest[] = incomingActive.map((newTest) => {
+                    const oldTest = oldActiveMap.get(newTest.id);
+                    if (!oldTest) {
+                        const created: SensitivityTest = sanitize({
+                            ...newTest,
+                            unit: newTest.unit || 'PPM',
+                            version: 1,
+                            createdByUid: actorUid,
+                            createdByEmail: actorEmail,
+                            createdByName: actorLabel,
+                            updatedByUid: actorUid,
+                            updatedByEmail: actorEmail,
+                            updatedByName: actorLabel,
+                            isCancelled: false,
+                            lastSaveBatchId: manualBatchId,
+                        });
+                        addedTests.push(created);
+                        nextServerMeta[created.id] = {
+                            createdAt: serverTimestamp(),
+                            updatedAt: serverTimestamp(),
+                        };
+
+                        if (canonicalLab && labKey) {
+                            deltas.push({
+                                sampleId,
+                                sampleInternalId: liveSample.internalId,
+                                isolateKey: created.isolateId ? `${sampleId}::${created.isolateId}` : sampleId,
+                                isolateLabel: created.isolateLabel || liveSample.internalId,
+                                testId: created.id,
+                                roundId: created.roundId || null,
+                                operation: 'CREATE',
+                                reason: null,
+                                before: null,
+                                after: created,
+                                versionBefore: 0,
+                                versionAfter: 1,
+                            });
+                            const audId = generateId('aud');
+                            perTestAuditDocs.push({
+                                id: audId,
+                                data: {
+                                    id: audId,
+                                    saveBatchId: manualBatchId,
+                                    actionType: 'TEST_CREATED',
+                                    serverTimestamp: serverTimestamp(),
+                                    actorUid,
+                                    actorEmail,
+                                    actorName: actorLabel,
+                                    lab: canonicalLab,
+                                    labKey,
+                                    sampleId,
+                                    sampleInternalId: liveSample.internalId,
+                                    testId: created.id,
+                                    source: 'MANUAL_FORM',
+                                    before: null,
+                                    after: created,
+                                    versionBefore: 0,
+                                    versionAfter: 1,
+                                    executionStatus: 'SUCCESS',
+                                    description: `נוצרה בדיקה בטופס הידני: ${created.material} (${created.dosage} ${created.unit || 'PPM'}) → ${created.category}`,
+                                },
+                            });
+                        }
+                        return created;
+                    }
+
                     const hasChanged =
                         oldTest.material !== newTest.material ||
                         oldTest.dosage !== newTest.dosage ||
                         oldTest.category !== newTest.category ||
-                        oldTest.notes !== newTest.notes ||
-                        oldTest.published !== newTest.published;
+                        (oldTest.notes || '') !== (newTest.notes || '') ||
+                        !!oldTest.published !== !!newTest.published;
 
-                    if (hasChanged) {
-                        updatedTests.push(newTest);
+                    if (!hasChanged) {
+                        return sanitize(oldTest);
                     }
-                }
-            });
 
-            const addedEvents: SampleEvent[] = addedTests.map((test) => ({
-                id: `ev-${Date.now()}-add-${test.id}`,
-                timestamp: new Date().toISOString(),
-                type: 'RESULT_ADDED',
-                user: test.user || actorLabel || 'חוקר מעבדה',
-                description: `בדיקה נוספה: ${test.material} - ${test.dosage} PPM - ${test.category}`
-            }));
+                    const oldVer = oldTest.version ?? 1;
+                    const nextVer = oldVer + 1;
+                    const updated: SensitivityTest = sanitize({
+                        ...oldTest,
+                        ...newTest,
+                        unit: newTest.unit || oldTest.unit || 'PPM',
+                        version: nextVer,
+                        updatedByUid: actorUid,
+                        updatedByEmail: actorEmail,
+                        updatedByName: actorLabel,
+                        lastSaveBatchId: manualBatchId,
+                    });
+                    updatedTests.push(updated);
+                    nextServerMeta[updated.id] = {
+                        ...(nextServerMeta[updated.id] || {}),
+                        updatedAt: serverTimestamp(),
+                    };
 
-            const updatedEvents: SampleEvent[] = updatedTests.map((test) => {
-                const oldTest = oldResultsMap.get(test.id);
-                let desc = `עדכון תוצאה קיים: ${test.material} - ${test.dosage} PPM - ${test.category}`;
-                let evtType: SampleEvent['type'] = 'RESULT_UPDATED';
+                    if (canonicalLab && labKey) {
+                        const isOnlyPublish =
+                            !!oldTest.published !== !!updated.published &&
+                            oldTest.material === updated.material &&
+                            oldTest.dosage === updated.dosage &&
+                            oldTest.category === updated.category;
 
-                if (oldTest) {
-                    const isOnlyPublishToggle =
-                        oldTest.published !== test.published &&
-                        oldTest.material === test.material &&
-                        oldTest.dosage === test.dosage &&
-                        oldTest.category === test.category;
-
-                    if (isOnlyPublishToggle) {
-                        desc = test.published
-                            ? `פרסום תוצאה במפה: ${test.material}`
-                            : `הסרת פרסום מהמפה: ${test.material}`;
-                        evtType = test.published ? 'PUBLISHED_TO_MAP' : 'UNPUBLISHED_FROM_MAP';
+                        deltas.push({
+                            sampleId,
+                            sampleInternalId: liveSample.internalId,
+                            isolateKey: updated.isolateId ? `${sampleId}::${updated.isolateId}` : sampleId,
+                            isolateLabel: updated.isolateLabel || liveSample.internalId,
+                            testId: updated.id,
+                            roundId: updated.roundId || null,
+                            operation: 'UPDATE',
+                            reason: 'עדכון דרך ממשק ההזנה הידני',
+                            before: sanitize(oldTest),
+                            after: updated,
+                            versionBefore: oldVer,
+                            versionAfter: nextVer,
+                        });
+                        const audId = generateId('aud');
+                        perTestAuditDocs.push({
+                            id: audId,
+                            data: {
+                                id: audId,
+                                saveBatchId: manualBatchId,
+                                actionType: isOnlyPublish
+                                    ? updated.published
+                                        ? 'TEST_PUBLISHED'
+                                        : 'TEST_UNPUBLISHED'
+                                    : 'TEST_UPDATED',
+                                serverTimestamp: serverTimestamp(),
+                                actorUid,
+                                actorEmail,
+                                actorName: actorLabel,
+                                lab: canonicalLab,
+                                labKey,
+                                sampleId,
+                                sampleInternalId: liveSample.internalId,
+                                testId: updated.id,
+                                source: 'MANUAL_FORM',
+                                before: sanitize(oldTest),
+                                after: updated,
+                                versionBefore: oldVer,
+                                versionAfter: nextVer,
+                                reason: 'עדכון דרך ממשק ההזנה הידני',
+                                executionStatus: 'SUCCESS',
+                                description: isOnlyPublish
+                                    ? updated.published
+                                        ? `פורסמה תוצאה למפה (${updated.material})`
+                                        : `הוסר פרסום מהמפה (${updated.material})`
+                                    : `עודכנה בדיקה בטופס הידני: ${updated.material} (${updated.dosage} ${updated.unit || 'PPM'})`,
+                            },
+                        });
                     }
-                }
+                    return updated;
+                });
 
-                return {
-                    id: `ev-${Date.now()}-upd-${test.id}`,
-                    timestamp: new Date().toISOString(),
-                    type: evtType,
-                    user: actorLabel || test.user || 'חוקר מעבדה',
-                    description: desc
-                };
-            });
+                // Soft-cancel any previously active test removed in the manual UI (preserves history & enables 1-step rollback!)
+                for (const oldActive of oldActiveTests) {
+                    if (!incomingIds.has(oldActive.id)) {
+                        const oldVer = oldActive.version ?? 1;
+                        const nextVer = oldVer + 1;
+                        const softCancelled: SensitivityTest = sanitize({
+                            ...oldActive,
+                            isCancelled: true,
+                            published: false,
+                            cancelledReason: 'הוסר דרך ממשק ההזנה הידני',
+                            cancelledByEmail: actorEmail,
+                            cancelledByName: actorLabel,
+                            version: nextVer,
+                            updatedByUid: actorUid,
+                            updatedByEmail: actorEmail,
+                            updatedByName: actorLabel,
+                            lastSaveBatchId: manualBatchId,
+                        });
+                        newlyCancelledTests.push(softCancelled);
+                        nextServerMeta[softCancelled.id] = {
+                            ...(nextServerMeta[softCancelled.id] || {}),
+                            updatedAt: serverTimestamp(),
+                            cancelledAt: serverTimestamp(),
+                        };
 
-            const sanitizedEvents = [...addedEvents, ...updatedEvents].map((e) => sanitize(e) as SampleEvent);
-
-            // Field Trials logic
-            const fieldTrialEvents: SampleEvent[] = [];
-            const sanitizedFieldTrials = fieldTrials
-                ? fieldTrials.map((t) => sanitize(t) as FieldTrialTest)
-                : undefined;
-            let addedTrialsCount = 0;
-
-            if (sanitizedFieldTrials) {
-                const oldFieldTrials = liveSample.fieldTrials || [];
-                const oldFieldTrialsMap = new Map<string, FieldTrialTest>(
-                    oldFieldTrials.map((t) => [t.id, t])
-                );
-
-                const addedTrials: FieldTrialTest[] = [];
-                const updatedTrials: FieldTrialTest[] = [];
-                const removedTrials: FieldTrialTest[] = [];
-
-                const currentTrialIds = new Set(sanitizedFieldTrials.map((t) => t.id));
-                sanitizedFieldTrials.forEach((newTrial) => {
-                    const oldTrial = oldFieldTrialsMap.get(newTrial.id);
-                    if (!oldTrial) {
-                        addedTrials.push(newTrial);
-                    } else {
-                        const hasChanged =
-                            oldTrial.isolateId !== newTrial.isolateId ||
-                            oldTrial.testDate !== newTrial.testDate ||
-                            oldTrial.plantVariety !== newTrial.plantVariety ||
-                            oldTrial.plantCount !== newTrial.plantCount ||
-                            oldTrial.inoculationDate !== newTrial.inoculationDate ||
-                            oldTrial.treatmentMaterial !== newTrial.treatmentMaterial ||
-                            oldTrial.dosage !== newTrial.dosage ||
-                            oldTrial.diseaseSeverityControl !== newTrial.diseaseSeverityControl ||
-                            oldTrial.diseaseSeverityTreated !== newTrial.diseaseSeverityTreated ||
-                            oldTrial.efficacyRate !== newTrial.efficacyRate ||
-                            oldTrial.phytotoxicity !== newTrial.phytotoxicity ||
-                            oldTrial.conclusion !== newTrial.conclusion ||
-                            oldTrial.notes !== newTrial.notes ||
-                            oldTrial.published !== newTrial.published;
-
-                        if (hasChanged) {
-                            updatedTrials.push(newTrial);
+                        if (canonicalLab && labKey) {
+                            deltas.push({
+                                sampleId,
+                                sampleInternalId: liveSample.internalId,
+                                isolateKey: softCancelled.isolateId
+                                    ? `${sampleId}::${softCancelled.isolateId}`
+                                    : sampleId,
+                                isolateLabel: softCancelled.isolateLabel || liveSample.internalId,
+                                testId: softCancelled.id,
+                                roundId: softCancelled.roundId || null,
+                                operation: 'CANCEL',
+                                reason: 'הוסר דרך ממשק ההזנה הידני',
+                                before: sanitize(oldActive),
+                                after: softCancelled,
+                                versionBefore: oldVer,
+                                versionAfter: nextVer,
+                            });
+                            const audId = generateId('aud');
+                            perTestAuditDocs.push({
+                                id: audId,
+                                data: {
+                                    id: audId,
+                                    saveBatchId: manualBatchId,
+                                    actionType: 'TEST_CANCELLED',
+                                    serverTimestamp: serverTimestamp(),
+                                    actorUid,
+                                    actorEmail,
+                                    actorName: actorLabel,
+                                    lab: canonicalLab,
+                                    labKey,
+                                    sampleId,
+                                    sampleInternalId: liveSample.internalId,
+                                    testId: softCancelled.id,
+                                    source: 'MANUAL_FORM',
+                                    before: sanitize(oldActive),
+                                    after: softCancelled,
+                                    versionBefore: oldVer,
+                                    versionAfter: nextVer,
+                                    reason: 'הוסר דרך ממשק ההזנה הידני',
+                                    executionStatus: 'SUCCESS',
+                                    description: `בוטלה בדיקה בטופס הידני: ${softCancelled.material}`,
+                                },
+                            });
                         }
                     }
-                });
+                }
 
-                addedTrialsCount = addedTrials.length;
+                const mergedResults: SensitivityTest[] = [
+                    ...finalActiveTests,
+                    ...newlyCancelledTests,
+                    ...previouslyCancelledTests.map((t) => sanitize(t)),
+                ];
 
-                oldFieldTrials.forEach((oldTrial) => {
-                    if (!currentTrialIds.has(oldTrial.id)) {
-                        removedTrials.push(oldTrial);
-                    }
-                });
+                const addedEvents: SampleEvent[] = addedTests.map((test) => ({
+                    id: `ev-${Date.now()}-add-${test.id}`,
+                    timestamp: new Date().toISOString(),
+                    type: 'RESULT_ADDED',
+                    user: test.user || actorLabel || 'חוקר מעבדה',
+                    description: `בדיקה נוספה: ${test.material} - ${test.dosage} PPM - ${test.category}`
+                }));
 
-                addedTrials.forEach((t) => {
-                    fieldTrialEvents.push({
-                        id: `ev-${Date.now()}-ft-add-${t.id}`,
-                        timestamp: new Date().toISOString(),
-                        type: 'RESULT_ADDED',
-                        user: t.user || actorLabel || 'חוקר מעבדה',
-                        description: `ניסוי צמח שלם נוסף: ${t.treatmentMaterial} (${t.dosage}) - יעילות ${t.efficacyRate}%`
-                    });
-                });
-
-                updatedTrials.forEach((t) => {
-                    const oldTrial = oldFieldTrialsMap.get(t.id);
-                    let desc = `ניסוי צמח שלם עודכן: ${t.treatmentMaterial} (${t.dosage}) - יעילות ${t.efficacyRate}%`;
+                const updatedEvents: SampleEvent[] = updatedTests.map((test) => {
+                    const oldTest = oldActiveMap.get(test.id);
+                    let desc = `עדכון תוצאה קיים: ${test.material} - ${test.dosage} PPM - ${test.category}`;
                     let evtType: SampleEvent['type'] = 'RESULT_UPDATED';
 
-                    if (
-                        oldTrial &&
-                        oldTrial.published !== t.published &&
-                        oldTrial.treatmentMaterial === t.treatmentMaterial
-                    ) {
-                        const isOnlyPublish =
-                            oldTrial.diseaseSeverityControl === t.diseaseSeverityControl;
-                        if (isOnlyPublish) {
-                            desc = t.published
-                                ? `פרסום ניסוי צמח שלם במפה: ${t.treatmentMaterial}`
-                                : `הסרת ניסוי צמח שלם מהמפה: ${t.treatmentMaterial}`;
-                            evtType = t.published ? 'PUBLISHED_TO_MAP' : 'UNPUBLISHED_FROM_MAP';
+                    if (oldTest) {
+                        const isOnlyPublishToggle =
+                            oldTest.published !== test.published &&
+                            oldTest.material === test.material &&
+                            oldTest.dosage === test.dosage &&
+                            oldTest.category === test.category;
+
+                        if (isOnlyPublishToggle) {
+                            desc = test.published
+                                ? `פרסום תוצאה במפה: ${test.material}`
+                                : `הסרת פרסום מהמפה: ${test.material}`;
+                            evtType = test.published ? 'PUBLISHED_TO_MAP' : 'UNPUBLISHED_FROM_MAP';
                         }
                     }
 
-                    fieldTrialEvents.push({
-                        id: `ev-${Date.now()}-ft-upd-${t.id}`,
+                    return {
+                        id: `ev-${Date.now()}-upd-${test.id}`,
                         timestamp: new Date().toISOString(),
                         type: evtType,
-                        user: actorLabel || t.user || 'חוקר מעבדה',
+                        user: actorLabel || test.user || 'חוקר מעבדה',
                         description: desc
-                    });
+                    };
                 });
 
-                removedTrials.forEach((t) => {
-                    fieldTrialEvents.push({
-                        id: `ev-${Date.now()}-ft-del-${t.id}`,
+                const cancelledEvents: SampleEvent[] = newlyCancelledTests.map((test) => ({
+                    id: `ev-${Date.now()}-can-${test.id}`,
+                    timestamp: new Date().toISOString(),
+                    type: 'RESULT_CANCELLED',
+                    user: actorLabel || 'חוקר מעבדה',
+                    description: `בדיקה סומנה כמבוטלת: ${test.material} - ${test.dosage} PPM`,
+                }));
+
+                // Field Trials logic (preserved separately from Sensitivity Matrix per Section 5)
+                const fieldTrialEvents: SampleEvent[] = [];
+                const sanitizedFieldTrials = fieldTrials
+                    ? fieldTrials.map((t) => sanitize(t) as FieldTrialTest)
+                    : undefined;
+                let addedTrialsCount = 0;
+
+                if (sanitizedFieldTrials) {
+                    const oldFieldTrials = liveSample.fieldTrials || [];
+                    const oldFieldTrialsMap = new Map<string, FieldTrialTest>(
+                        oldFieldTrials.map((t) => [t.id, t])
+                    );
+
+                    const addedTrials: FieldTrialTest[] = [];
+                    const updatedTrials: FieldTrialTest[] = [];
+                    const removedTrials: FieldTrialTest[] = [];
+
+                    const currentTrialIds = new Set(sanitizedFieldTrials.map((t) => t.id));
+                    sanitizedFieldTrials.forEach((newTrial) => {
+                        const oldTrial = oldFieldTrialsMap.get(newTrial.id);
+                        if (!oldTrial) {
+                            addedTrials.push(newTrial);
+                        } else {
+                            const hasChanged =
+                                oldTrial.isolateId !== newTrial.isolateId ||
+                                oldTrial.testDate !== newTrial.testDate ||
+                                oldTrial.plantVariety !== newTrial.plantVariety ||
+                                oldTrial.plantCount !== newTrial.plantCount ||
+                                oldTrial.inoculationDate !== newTrial.inoculationDate ||
+                                oldTrial.treatmentMaterial !== newTrial.treatmentMaterial ||
+                                oldTrial.dosage !== newTrial.dosage ||
+                                oldTrial.diseaseSeverityControl !== newTrial.diseaseSeverityControl ||
+                                oldTrial.diseaseSeverityTreated !== newTrial.diseaseSeverityTreated ||
+                                oldTrial.efficacyRate !== newTrial.efficacyRate ||
+                                oldTrial.phytotoxicity !== newTrial.phytotoxicity ||
+                                oldTrial.conclusion !== newTrial.conclusion ||
+                                oldTrial.notes !== newTrial.notes ||
+                                oldTrial.published !== newTrial.published;
+
+                            if (hasChanged) {
+                                updatedTrials.push(newTrial);
+                            }
+                        }
+                    });
+
+                    addedTrialsCount = addedTrials.length;
+
+                    oldFieldTrials.forEach((oldTrial) => {
+                        if (!currentTrialIds.has(oldTrial.id)) {
+                            removedTrials.push(oldTrial);
+                        }
+                    });
+
+                    addedTrials.forEach((t) => {
+                        fieldTrialEvents.push({
+                            id: `ev-${Date.now()}-ft-add-${t.id}`,
+                            timestamp: new Date().toISOString(),
+                            type: 'RESULT_ADDED',
+                            user: t.user || actorLabel || 'חוקר מעבדה',
+                            description: `ניסוי צמח שלם נוסף: ${t.treatmentMaterial} (${t.dosage}) - יעילות ${t.efficacyRate}%`
+                        });
+                    });
+
+                    updatedTrials.forEach((t) => {
+                        const oldTrial = oldFieldTrialsMap.get(t.id);
+                        let desc = `ניסוי צמח שלם עודכן: ${t.treatmentMaterial} (${t.dosage}) - יעילות ${t.efficacyRate}%`;
+                        let evtType: SampleEvent['type'] = 'RESULT_UPDATED';
+
+                        if (
+                            oldTrial &&
+                            oldTrial.published !== t.published &&
+                            oldTrial.treatmentMaterial === t.treatmentMaterial
+                        ) {
+                            const isOnlyPublish =
+                                oldTrial.diseaseSeverityControl === t.diseaseSeverityControl;
+                            if (isOnlyPublish) {
+                                desc = t.published
+                                    ? `פרסום ניסוי צמח שלם במפה: ${t.treatmentMaterial}`
+                                    : `הסרת ניסוי צמח שלם מהמפה: ${t.treatmentMaterial}`;
+                                evtType = t.published ? 'PUBLISHED_TO_MAP' : 'UNPUBLISHED_FROM_MAP';
+                            }
+                        }
+
+                        fieldTrialEvents.push({
+                            id: `ev-${Date.now()}-ft-upd-${t.id}`,
+                            timestamp: new Date().toISOString(),
+                            type: evtType,
+                            user: actorLabel || t.user || 'חוקר מעבדה',
+                            description: desc
+                        });
+                    });
+
+                    removedTrials.forEach((t) => {
+                        fieldTrialEvents.push({
+                            id: `ev-${Date.now()}-ft-del-${t.id}`,
+                            timestamp: new Date().toISOString(),
+                            type: 'RESULT_UPDATED',
+                            user: actorLabel || 'חוקר מעבדה',
+                            description: `ניסוי צמח שלם נמחק: ${t.treatmentMaterial}`
+                        });
+                    });
+                }
+
+                const updatedHistory = [
+                    ...(liveSample.history || []),
+                    ...addedEvents.map(sanitize),
+                    ...updatedEvents.map(sanitize),
+                    ...cancelledEvents.map(sanitize),
+                    ...fieldTrialEvents.map(sanitize),
+                ];
+
+                const updates: Record<string, any> = {
+                    results: mergedResults,
+                    history: updatedHistory,
+                    resultsRevision: (liveSample.resultsRevision ?? 0) + (deltas.length > 0 ? 1 : 0),
+                    testServerMeta: nextServerMeta,
+                    editSource: 'MANUAL_FORM',
+                    lastLockToken: null,
+                };
+
+                if (sanitizedFieldTrials !== undefined) {
+                    updates.fieldTrials = sanitizedFieldTrials;
+                }
+
+                if (labStatus && labStatus !== liveSample.labStatus) {
+                    updates.labStatus = labStatus;
+                    const statusEvent: SampleEvent = {
+                        id: `ev-${Date.now()}-labStatus`,
                         timestamp: new Date().toISOString(),
-                        type: 'RESULT_UPDATED',
-                        user: actorLabel || 'חוקר מעבדה',
-                        description: `ניסוי צמח שלם נמחק: ${t.treatmentMaterial}`
+                        type: 'STATUS_CHANGE',
+                        user: actorLabel || 'צוות מעבדה',
+                        description: `סטטוס פיזי במעבדה שונה ל: ${labStatus}`
+                    };
+                    updatedHistory.push(sanitize(statusEvent));
+                    updates.history = updatedHistory;
+                }
+
+                if (newStatus && newStatus !== liveSample.status) {
+                    updates.status = newStatus;
+                    const statusEvent: SampleEvent = {
+                        id: `ev-${Date.now()}-status`,
+                        timestamp: new Date().toISOString(),
+                        type: newStatus === SampleStatus.RECEIVED_LAB ? 'LAB_CONFIRMATION' : 'STATUS_CHANGE',
+                        user: actorLabel || 'צוות מעבדה',
+                        description: `סטטוס שונה ל: ${newStatus} (עם הזנת תוצאות)`
+                    };
+                    updatedHistory.push(sanitize(statusEvent));
+                    updates.history = updatedHistory;
+                }
+
+                tx.update(sampleRef, updates);
+
+                // Write lab_save_batches & lab_audit_events when sensitivity test deltas occurred (Section 21)
+                if (deltas.length > 0 && canonicalLab && labKey) {
+                    const batchDoc: LabSaveBatch = sanitize({
+                        id: manualBatchId,
+                        idempotencyKey: manualBatchId,
+                        lab: canonicalLab,
+                        labKey,
+                        source: 'MANUAL_FORM',
+                        status: 'COMPLETED',
+                        serverTimestamp: null,
+                        actorUid,
+                        actorEmail,
+                        actorName: actorLabel,
+                        roundId: null,
+                        summary: {
+                            createdCount: addedTests.length,
+                            updatedCount: updatedTests.length,
+                            cancelledCount: newlyCancelledTests.length,
+                            restoredCount: 0,
+                            affectedSamplesCount: 1,
+                        },
+                        deltas,
+                        totalChunks: 1,
+                        completedChunkIndices: [0],
+                        isEligibleForRollback: true,
+                        rolledBackByBatchId: null,
+                        rollbackOfBatchId: null,
+                        rollbackReason: null,
+                        errorMessage: null,
                     });
-                });
-            }
 
-            const sanitizedFieldTrialEvents = fieldTrialEvents.map((e) => sanitize(e) as SampleEvent);
-            const updatedHistory = [
-                ...(liveSample.history || []),
-                ...sanitizedEvents,
-                ...sanitizedFieldTrialEvents
-            ];
+                    tx.set(doc(db, 'lab_save_batches', manualBatchId), {
+                        ...batchDoc,
+                        serverTimestamp: serverTimestamp(),
+                    });
 
-            const updates: Record<string, any> = {
-                results: sanitizedResults,
-                history: updatedHistory
-            };
+                    const sumAudId = generateId('aud');
+                    tx.set(doc(db, 'lab_audit_events', sumAudId), {
+                        id: sumAudId,
+                        saveBatchId: manualBatchId,
+                        actionType: 'BATCH_SAVED',
+                        serverTimestamp: serverTimestamp(),
+                        actorUid,
+                        actorEmail,
+                        actorName: actorLabel,
+                        lab: canonicalLab,
+                        labKey,
+                        sampleId,
+                        sampleInternalId: liveSample.internalId,
+                        source: 'MANUAL_FORM',
+                        before: null,
+                        after: batchDoc.summary,
+                        executionStatus: 'SUCCESS',
+                        description: `שמירה ידנית בדגימה ${liveSample.internalId}: ${addedTests.length} חדשות · ${updatedTests.length} עודכנו · ${newlyCancelledTests.length} בוטלו`,
+                    });
 
-            if (sanitizedFieldTrials !== undefined) {
-                updates.fieldTrials = sanitizedFieldTrials;
-            }
-
-            if (labStatus && labStatus !== liveSample.labStatus) {
-                updates.labStatus = labStatus;
-                const statusEvent: SampleEvent = {
-                    id: `ev-${Date.now()}-labStatus`,
-                    timestamp: new Date().toISOString(),
-                    type: 'STATUS_CHANGE',
-                    user: actorLabel || 'צוות מעבדה',
-                    description: `סטטוס פיזי במעבדה שונה ל: ${labStatus}`
-                };
-                updatedHistory.push(sanitize(statusEvent));
-                updates.history = updatedHistory;
-            }
-
-            if (newStatus && newStatus !== liveSample.status) {
-                updates.status = newStatus;
-                const statusEvent: SampleEvent = {
-                    id: `ev-${Date.now()}-status`,
-                    timestamp: new Date().toISOString(),
-                    type: newStatus === SampleStatus.RECEIVED_LAB ? 'LAB_CONFIRMATION' : 'STATUS_CHANGE',
-                    user: actorLabel || 'צוות מעבדה',
-                    description: `סטטוס שונה ל: ${newStatus} (עם הזנת תוצאות)`
-                };
-                updatedHistory.push(sanitize(statusEvent));
-                updates.history = updatedHistory;
-            }
-
-            const sampleRef = doc(db, 'samples', sampleId);
-            await updateDoc(sampleRef, updates);
-
-            let logAction = 'UPDATE_RESULTS';
-            const logDetails: Record<string, any> = {
-                sampleId,
-                internalId: liveSample.internalId,
-                lab: liveSample.lab
-            };
-
-            if (addedTests.length > 0 || addedTrialsCount > 0) {
-                logAction = 'ADD_RESULTS';
-                if (addedTests.length > 0) logDetails.addedLabTests = addedTests.length;
-                if (addedTrialsCount > 0) logDetails.addedFieldTrials = addedTrialsCount;
-            } else if (updatedTests.length > 0) {
-                const oldTest = oldResultsMap.get(updatedTests[0].id);
-                if (oldTest) {
-                    const isOnlyPublishToggle =
-                        oldTest.published !== updatedTests[0].published &&
-                        oldTest.material === updatedTests[0].material &&
-                        oldTest.dosage === updatedTests[0].dosage &&
-                        oldTest.category === updatedTests[0].category;
-
-                    if (isOnlyPublishToggle) {
-                        logAction = updatedTests[0].published ? 'PUBLISH_MAP' : 'UNPUBLISH_MAP';
-                        logDetails.material = updatedTests[0].material;
-                    } else {
-                        logDetails.updatedResults = updatedTests.length;
+                    for (const pAud of perTestAuditDocs) {
+                        tx.set(doc(db, 'lab_audit_events', pAud.id), pAud.data);
                     }
                 }
-            } else {
-                if (newStatus && newStatus !== liveSample.status) logDetails.newStatus = newStatus;
-                if (labStatus && labStatus !== liveSample.labStatus) logDetails.labStatus = labStatus;
-            }
+
+                if (addedTests.length > 0 || addedTrialsCount > 0) {
+                    logAction = 'ADD_RESULTS';
+                    if (addedTests.length > 0) logDetails.addedLabTests = addedTests.length;
+                    if (addedTrialsCount > 0) logDetails.addedFieldTrials = addedTrialsCount;
+                } else if (updatedTests.length > 0) {
+                    const oldTest = oldActiveMap.get(updatedTests[0].id);
+                    if (oldTest) {
+                        const isOnlyPublishToggle =
+                            oldTest.published !== updatedTests[0].published &&
+                            oldTest.material === updatedTests[0].material &&
+                            oldTest.dosage === updatedTests[0].dosage &&
+                            oldTest.category === updatedTests[0].category;
+
+                        if (isOnlyPublishToggle) {
+                            logAction = updatedTests[0].published ? 'PUBLISH_MAP' : 'UNPUBLISH_MAP';
+                            logDetails.material = updatedTests[0].material;
+                        } else {
+                            logDetails.updatedResults = updatedTests.length;
+                        }
+                    }
+                } else {
+                    if (newStatus && newStatus !== liveSample.status) logDetails.newStatus = newStatus;
+                    if (labStatus && labStatus !== liveSample.labStatus) logDetails.labStatus = labStatus;
+                }
+            });
 
             await logActivity(logAction, logDetails);
-        } catch (e) {
+        } catch (e: any) {
             console.error('Error adding results: ', e);
+            if (preCheck.liveSample.lab) {
+                await recordStandaloneLabAuditEvent({
+                    actionType: 'SAVE_BLOCKED_OR_FAILED',
+                    actor: {
+                        uid: actorUid,
+                        email: actorEmail,
+                        name: actorLabel,
+                        isSystemAdmin,
+                    },
+                    lab: preCheck.liveSample.lab,
+                    source: 'MANUAL_FORM',
+                    sampleId,
+                    sampleInternalId: preCheck.liveSample.internalId,
+                    executionStatus:
+                        e?.name === 'ConcurrencyConflictError' || e?.name === 'LabLockConflictError'
+                            ? 'CONFLICT'
+                            : 'FAILED',
+                    description: `ניסיון שמירה ידנית בדגימה ${preCheck.liveSample.internalId} נחסם: ${e?.message || String(e)}`,
+                });
+            }
             throw translateWriteError(e);
         }
     };
@@ -648,7 +1070,6 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             });
             const sampleRef = doc(db, 'samples', id);
 
-            // Prevent overwriting id; strip undefined keys
             const payload: Record<string, any> = { ...data };
             delete payload.id;
 
@@ -661,7 +1082,6 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                 }
             });
 
-            // If System Admin changed `lab` via full edit, ensure canonical normalization and append documented history event
             if (payload.lab !== undefined && payload.lab !== liveSample.lab) {
                 const normalizedLab = normalizeLabName(payload.lab);
                 if (!normalizedLab) {
@@ -681,6 +1101,9 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                 };
                 payload.history = [...(liveSample.history || []), reassignEvent];
             }
+
+            payload.editSource = 'MANUAL_FORM';
+            payload.lastLockToken = null;
 
             await updateDoc(sampleRef, payload);
 

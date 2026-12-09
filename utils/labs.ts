@@ -1,5 +1,41 @@
+import { LabDocKey } from '../types';
+
 export const LAB_BAR_ILAN = 'בר אילן - יריב בן נעים' as const;
 export const LAB_EDEN = 'תחנת עדן - נדב ניצן' as const;
+
+/**
+ * Rollout exposure flag for „מטריצת תוצאות מעבדה”.
+ * Currently restricted strictly to `ohad126@gmail.com` per explicit deployment directive.
+ */
+export const MATRIX_ROLLOUT_ALLOWED_EMAILS = ['ohad126@gmail.com'] as const;
+
+export function isUserExposedToLabMatrix(email?: string | null): boolean {
+  if (!email || typeof email !== 'string') return false;
+  const clean = email.trim().toLowerCase();
+  return (MATRIX_ROLLOUT_ALLOWED_EMAILS as readonly string[]).includes(clean);
+}
+
+export function getLabDocKey(lab?: string | null): LabDocKey | null {
+  const norm = normalizeLabName(lab);
+  if (norm === LAB_BAR_ILAN) return 'bar_ilan';
+  if (norm === LAB_EDEN) return 'eden';
+  return null;
+}
+
+export function getLabFromDocKey(labKey?: string | null): LabIdentifier | null {
+  if (labKey === 'bar_ilan') return LAB_BAR_ILAN;
+  if (labKey === 'eden') return LAB_EDEN;
+  return null;
+}
+
+/**
+ * Strips invisible Unicode BiDi / zero-width control marks (such as U+202C found in legacy records)
+ * for display & column-matching WITHOUT altering stored historical values.
+ */
+export function stripInvisibleBidiMarks(text?: string | null): string {
+  if (!text || typeof text !== 'string') return '';
+  return text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').trim();
+}
 
 /**
  * Fixed active-ingredient presets exclusively for Yariv Ben-Naim's lab (Bar-Ilan).

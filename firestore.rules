@@ -42,6 +42,12 @@ service cloud.firestore {
              normalizeLab(labVal) == 'תחנת עדן - נדב ניצן';
     }
 
+    function labKeyForLab(labVal) {
+      return normalizeLab(labVal) == 'בר אילן - יריב בן נעים'
+        ? 'bar_ilan'
+        : (normalizeLab(labVal) == 'תחנת עדן - נדב ניצן' ? 'eden' : '');
+    }
+
     // Lab Manager: Restricted strictly to their assignedLab
     function isLabManager() {
       return hasWhitelistDoc() && whitelistData().role == 'lab_admin';
@@ -62,6 +68,43 @@ service cloud.firestore {
         normalizeLab(sampleLab) == getUserAssignedLab();
     }
 
+    function isAuthorizedForLabKey(labKey) {
+      return isSystemAdmin() || (
+        isLabManager() && (
+          (labKey == 'bar_ilan' && getUserAssignedLab() == 'בר אילן - יריב בן נעים') ||
+          (labKey == 'eden' && getUserAssignedLab() == 'תחנת עדן - נדב ניצן')
+        )
+      );
+    }
+
+    // Server-enforced 10-minute TTL edit lock check (100% server clock via request.time & heartbeatAt)
+    function hasActiveServerLock(labKey) {
+      return labKey != '' &&
+        exists(/databases/$(database)/documents/lab_locks/$(labKey)) &&
+        get(/databases/$(database)/documents/lab_locks/$(labKey)).data.isActive == true &&
+        request.time < get(/databases/$(database)/documents/lab_locks/$(labKey)).data.heartbeatAt + duration.value(10, 'm');
+    }
+
+    function holdsActiveServerLock(labKey) {
+      return isOhad() &&
+        hasActiveServerLock(labKey) &&
+        get(/databases/$(database)/documents/lab_locks/$(labKey)).data.holderUid == request.auth.uid &&
+        'lastLockToken' in request.resource.data &&
+        request.resource.data.lastLockToken == get(/databases/$(database)/documents/lab_locks/$(labKey)).data.lockToken;
+    }
+
+    // Enforces coordination between Matrix Lock and Manual UI saves (even for System Admin unless lock is taken over)
+    function passesLabLockCoordination(existingData) {
+      let lk = labKeyForLab(existingData.lab);
+      let diffKeys = request.resource.data.diff(existingData).affectedKeys();
+      let isMatrixWrite = 'editSource' in request.resource.data && request.resource.data.editSource == 'MATRIX';
+      let touchesResultsOrIsolates = diffKeys.hasAny(['results', 'isolates']);
+
+      return isMatrixWrite
+        ? holdsActiveServerLock(lk)
+        : (!touchesResultsOrIsolates || !hasActiveServerLock(lk));
+    }
+
     // Authenticated whitelisted users allowed to submit field samples
     function isSamplerOrAbove() {
       return isSystemAdmin() || (
@@ -74,8 +117,6 @@ service cloud.firestore {
     }
 
     // Whitelist Collection:
-    // - Read: System Admins can read all; any authenticated user can read ONLY their own record
-    // - Write: System Admins only; `lab_admin` MUST include a valid `assignedLab`
     match /whitelist/{email} {
       allow read: if isSystemAdmin() || (isAuthenticated() && userEmail() == email);
       allow create, update: if isSystemAdmin() &&
@@ -88,7 +129,6 @@ service cloud.firestore {
     }
 
     // Users Profile Metadata Collection:
-    // - Users can read/sync their own profile only when matching their whitelist record
     match /users/{userId} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isSystemAdmin());
       allow write: if isSystemAdmin() || (
@@ -105,22 +145,104 @@ service cloud.firestore {
     }
 
     // Samples Collection:
-    // - Read: Public (preserves public map display)
-    // - Create: Whitelisted samplers, lab managers, and system admins
-    // - Update: System Admins (full edit + lab reassignment), OR Lab Managers ONLY on samples
-    //           assigned to their exact lab, restricted strictly to lab workflow fields
-    //           (cannot modify `lab`, field-intake metadata, or other labs' samples)
-    // - Delete: System Admins ONLY
     match /samples/{sampleId} {
       allow read: if true;
       allow create: if isSamplerOrAbove();
-      allow update: if isSystemAdmin() || (
-        isLabManagerForLab(resource.data.lab) &&
-        request.resource.data.lab == resource.data.lab &&
-        request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'labStatus', 'results', 'fieldTrials', 'history', 'isArchived'])
+      allow update: if passesLabLockCoordination(resource.data) && (
+        isSystemAdmin() || (
+          isLabManagerForLab(resource.data.lab) &&
+          request.resource.data.lab == resource.data.lab &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'status',
+              'labStatus',
+              'results',
+              'fieldTrials',
+              'history',
+              'isArchived',
+              'isolates',
+              'resultsRevision',
+              'testServerMeta',
+              'lastLockToken',
+              'editSource'
+            ])
+        )
       );
       allow delete: if isSystemAdmin();
+    }
+
+    // Lab Edit Locks Collection (1 lock document per lab: 'bar_ilan' | 'eden')
+    // Read open to authorized lab managers so Manual Form lock check succeeds; writes currently gated to isOhad() during controlled rollout
+    match /lab_locks/{labKey} {
+      allow read: if labKey in ['bar_ilan', 'eden'] && isAuthorizedForLabKey(labKey);
+      allow create: if isOhad() &&
+        labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(labKey) &&
+        request.resource.data.labKey == labKey &&
+        request.resource.data.holderUid == request.auth.uid &&
+        request.resource.data.heartbeatAt == request.time &&
+        request.resource.data.acquiredAt == request.time;
+      allow update: if isOhad() &&
+        labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(labKey) &&
+        request.resource.data.labKey == labKey &&
+        request.resource.data.heartbeatAt == request.time &&
+        (
+          // 1. Lock was inactive or expired -> acquire new lock
+          (
+            (resource.data.isActive == false || request.time >= resource.data.heartbeatAt + duration.value(10, 'm')) &&
+            request.resource.data.holderUid == request.auth.uid
+          ) ||
+          // 2. Current holder renewing heartbeat or releasing own lock
+          (
+            resource.data.holderUid == request.auth.uid &&
+            (request.resource.data.isActive == false || request.resource.data.lockToken == resource.data.lockToken)
+          ) ||
+          // 3. System Admin explicit force-release or takeover with mandatory reason
+          (
+            isSystemAdmin() &&
+            'releasedReason' in request.resource.data &&
+            request.resource.data.releasedReason is string &&
+            request.resource.data.releasedReason.size() > 0
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Lab Test Rounds Collection (currently gated to isOhad() during controlled rollout)
+    match /lab_test_rounds/{roundId} {
+      allow read: if isOhad() && isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if isOhad() &&
+        request.resource.data.labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(request.resource.data.labKey) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isOhad() &&
+        isAuthorizedForLabKey(resource.data.labKey) &&
+        request.resource.data.labKey == resource.data.labKey &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Lab Save Batches Collection (supports atomic save tracking, partial recovery, and 1-step rollback)
+    match /lab_save_batches/{batchId} {
+      allow read: if isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if request.resource.data.labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(request.resource.data.labKey) &&
+        request.resource.data.serverTimestamp == request.time;
+      allow update: if isAuthorizedForLabKey(resource.data.labKey) &&
+        request.resource.data.labKey == resource.data.labKey;
+      allow delete: if false;
+    }
+
+    // Lab Audit Events Collection (Immutable audit trail with server-enforced timestamp & identity)
+    match /lab_audit_events/{eventId} {
+      allow read: if isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if request.resource.data.labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(request.resource.data.labKey) &&
+        request.resource.data.serverTimestamp == request.time &&
+        request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
     }
 
     // Legacy results collection (unused; results are embedded in samples):
@@ -129,10 +251,7 @@ service cloud.firestore {
       allow write: if isSystemAdmin();
     }
 
-    // Activity Logs (Immutable audit log):
-    // - Create: Authenticated users
-    // - Read: System Admins ONLY
-    // - Update/Delete: Never allowed
+    // Activity Logs (Immutable system log):
     match /activity_logs/{logId} {
       allow create: if isAuthenticated();
       allow read: if isSystemAdmin();

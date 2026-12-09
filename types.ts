@@ -87,6 +87,8 @@ export interface SampleEvent {
     | 'STATUS_CHANGE'
     | 'RESULT_ADDED'
     | 'RESULT_UPDATED'
+    | 'RESULT_CANCELLED'
+    | 'RESULT_RESTORED'
     | 'LAB_CONFIRMATION'
     | 'NOTE_ADDED'
     | 'PUBLISHED_TO_MAP'
@@ -94,6 +96,21 @@ export interface SampleEvent {
     | 'LAB_REASSIGNED';
   user: string;
   description: string;
+}
+
+export interface SampleIsolate {
+  id: string;
+  sampleId: string;
+  label: string; // e.g., P004-A
+  notes?: string;
+  createdAt?: string;
+  createdBy?: string;
+}
+
+export interface TestServerTimestampMeta {
+  createdAt?: any; // Firestore serverTimestamp
+  updatedAt?: any; // Firestore serverTimestamp
+  cancelledAt?: any; // Firestore serverTimestamp
 }
 
 export interface Sample {
@@ -122,6 +139,12 @@ export interface Sample {
   results?: SensitivityTest[]; // Integrated lab results provided by Firestore
   labStatus?: 'פעילה' | 'בשימור' | 'נהרסה' | 'לא רלוונטי';
   fieldTrials?: FieldTrialTest[];
+  // Optional backward-compatible extensions for Lab Matrix & Concurrency:
+  isolates?: SampleIsolate[];
+  resultsRevision?: number;
+  testServerMeta?: Record<string, TestServerTimestampMeta>;
+  lastLockToken?: string | null;
+  editSource?: 'MATRIX' | 'MANUAL_FORM' | null;
 }
 
 export interface Isolate {
@@ -135,11 +158,161 @@ export interface SensitivityTest {
   id: string;
   material: string;
   dosage: string;
+  unit?: string; // Defaults to 'PPM' when omitted on legacy records
   category: ResistanceCategory;
-  date: string; // ISO string
-  user: string;
+  date: string; // User-entered test execution date (ISO or YYYY-MM-DD)
+  user: string; // Test performer ("מבצע הבדיקה")
   notes?: string;
   published?: boolean;
+  // Backward-compatible optional matrix & audit fields:
+  isolateId?: string | null;
+  isolateLabel?: string | null;
+  roundId?: string | null;
+  replicateNumber?: number | null;
+  version?: number; // Defaults to 1 on legacy records
+  createdByUid?: string | null;
+  createdByEmail?: string | null;
+  createdByName?: string | null;
+  updatedByUid?: string | null;
+  updatedByEmail?: string | null;
+  updatedByName?: string | null;
+  isCancelled?: boolean;
+  cancelledReason?: string | null;
+  cancelledByEmail?: string | null;
+  cancelledByName?: string | null;
+  lastSaveBatchId?: string | null;
+}
+
+export type LabDocKey = 'bar_ilan' | 'eden';
+
+export interface LabEditLock {
+  labKey: LabDocKey;
+  lab: string;
+  isActive: boolean;
+  holderUid: string;
+  holderEmail: string;
+  holderName: string;
+  sessionId: string;
+  lockToken: string;
+  acquiredAt: any; // Firestore Timestamp
+  heartbeatAt: any; // Firestore Timestamp
+  expiresAt: any; // Firestore Timestamp
+  releasedReason?: string | null;
+  releasedByEmail?: string | null;
+}
+
+export interface PlannedMatrixColumn {
+  material: string;
+  dosage: string;
+  unit: string;
+}
+
+export interface LabTestRound {
+  id: string;
+  lab: string;
+  labKey: LabDocKey;
+  name: string;
+  defaultDate: string; // YYYY-MM-DD
+  defaultPerformer: string;
+  notes?: string;
+  plannedColumns?: PlannedMatrixColumn[];
+  createdAt: any; // Firestore serverTimestamp
+  updatedAt: any; // Firestore serverTimestamp
+  createdByUid: string;
+  createdByEmail: string;
+  createdByName: string;
+}
+
+export type AuditSourceType = 'MATRIX' | 'EXCEL_PASTE' | 'MANUAL_FORM' | 'ROLLBACK' | 'LOCK_MANAGER';
+export type SaveExecutionStatus = 'IN_PROGRESS' | 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'CONFLICT' | 'ROLLED_BACK';
+
+export interface SavedTestDelta {
+  sampleId: string;
+  sampleInternalId: string;
+  isolateKey: string;
+  isolateLabel: string;
+  testId: string;
+  roundId?: string | null;
+  operation: 'CREATE' | 'UPDATE' | 'CANCEL' | 'RESTORE';
+  reason?: string | null;
+  before: SensitivityTest | null;
+  after: SensitivityTest;
+  versionBefore: number;
+  versionAfter: number;
+}
+
+export interface LabSaveBatch {
+  id: string;
+  idempotencyKey: string;
+  lab: string;
+  labKey: LabDocKey;
+  source: AuditSourceType;
+  status: SaveExecutionStatus;
+  serverTimestamp: any; // Firestore serverTimestamp (enforced == request.time)
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  roundId?: string | null;
+  summary: {
+    createdCount: number;
+    updatedCount: number;
+    cancelledCount: number;
+    restoredCount: number;
+    affectedSamplesCount: number;
+  };
+  deltas: SavedTestDelta[];
+  totalChunks: number;
+  completedChunkIndices: number[];
+  isEligibleForRollback: boolean;
+  rolledBackByBatchId?: string | null;
+  rollbackOfBatchId?: string | null;
+  rollbackReason?: string | null;
+  errorMessage?: string | null;
+}
+
+export type LabAuditActionType =
+  | 'TEST_CREATED'
+  | 'TEST_UPDATED'
+  | 'TEST_CANCELLED'
+  | 'TEST_RESTORED'
+  | 'TEST_PUBLISHED'
+  | 'TEST_UNPUBLISHED'
+  | 'BATCH_SAVED'
+  | 'BATCH_ROLLBACK'
+  | 'SAVE_BLOCKED_OR_FAILED'
+  | 'ROUND_CREATED'
+  | 'ROUND_UPDATED'
+  | 'ISOLATE_ADDED'
+  | 'LOCK_ACQUIRED'
+  | 'LOCK_RELEASED'
+  | 'LOCK_EXPIRED'
+  | 'LOCK_FORCE_RELEASED'
+  | 'MATRIX_EXPORTED';
+
+export interface LabAuditEvent {
+  id: string;
+  saveBatchId?: string | null;
+  actionType: LabAuditActionType;
+  serverTimestamp: any; // Firestore serverTimestamp (enforced == request.time)
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  lab: string;
+  labKey: LabDocKey;
+  sampleId?: string | null;
+  sampleInternalId?: string | null;
+  isolateId?: string | null;
+  isolateLabel?: string | null;
+  testId?: string | null;
+  roundId?: string | null;
+  source: AuditSourceType;
+  before?: Record<string, any> | null;
+  after?: Record<string, any> | null;
+  versionBefore?: number | null;
+  versionAfter?: number | null;
+  reason?: string | null;
+  executionStatus: 'SUCCESS' | 'FAILED' | 'CONFLICT' | 'PARTIAL';
+  description: string;
 }
 
 export interface TestResult {
