@@ -290,9 +290,10 @@ export function buildMatrixColumns(options: {
     registerCol(ec.material, ec.dosage, ec.unit);
   }
 
-  // 4. Include all columns present in actual tests on this lab's samples
+  // 4. Include all columns present in ACTIVE (non-cancelled) tests on this lab's samples
   for (const sample of samples) {
     for (const test of sample.results || []) {
+      if (test.isCancelled) continue;
       registerCol(test.material, test.dosage, test.unit);
     }
   }

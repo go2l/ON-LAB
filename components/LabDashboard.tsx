@@ -370,7 +370,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
       notes: '',
       user: actorDisplayName
     });
-  }, [selectedSample?.id]);
+  }, [selectedSample?.id, selectedSample?.resultsRevision]);
 
   // Counters strictly scoped to authorizedSamples
   const activeCount = useMemo(
@@ -2391,6 +2391,37 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                     )}
                   </div>
 
+                  {/* Inline Feedback & Lock Notice right above Save Button so errors are never missed off-screen */}
+                  {activeMatrixLockOnSelectedSample && (
+                    <div className="bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 flex items-center gap-3">
+                      <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+                      <span className="text-xs md:text-sm font-black">
+                        {formatActiveLockMessage(activeMatrixLockOnSelectedSample)} שמירה דרך הטופס הידני חסומה עד לשחרור הנעילה במטריצה.
+                      </span>
+                    </div>
+                  )}
+                  {actionError && (
+                    <div className="bg-red-50 border-2 border-red-300 text-red-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                        <span className="text-xs md:text-sm font-bold">{actionError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActionError(null)}
+                        className="p-1 text-red-400 hover:text-red-700"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                  {actionSuccess && (
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-2xl p-4 flex items-center gap-2.5">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <span className="text-xs md:text-sm font-bold">{actionSuccess}</span>
+                    </div>
+                  )}
+
                   <div className="flex flex-col md:flex-row gap-4">
                     {!selectedSample.isArchived && (
                       <button
@@ -2420,7 +2451,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                     {!selectedSample.isArchived && (
                       <button
                         type="button"
-                        disabled={isSaving}
+                        disabled={isSaving || Boolean(activeMatrixLockOnSelectedSample)}
                         data-testid="save-lab-updates-btn"
                         onClick={handleSaveResult}
                         className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-black py-5 px-8 rounded-[20px] transition-all flex items-center justify-center shadow-xl shadow-blue-100 text-lg md:flex-[2] order-1 md:order-2"

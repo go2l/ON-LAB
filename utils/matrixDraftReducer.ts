@@ -125,6 +125,7 @@ export type MatrixDraftAction =
       extraColumns?: PlannedMatrixColumn[];
     }
   | { type: 'ADD_EXTRA_COLUMN'; column: PlannedMatrixColumn }
+  | { type: 'REMOVE_EXTRA_COLUMN'; colKey: string }
   | { type: 'APPLY_SHARED_REASON'; reason: string; targetTestIds?: string[] }
   | { type: 'UNDO' }
   | { type: 'REDO' }
@@ -281,6 +282,16 @@ export function matrixDraftReducer(
       return pushPresent(state, next);
     }
 
+    case 'REMOVE_EXTRA_COLUMN': {
+      const next = cloneSnapshot(state.present);
+      const filtered = next.extraColumns.filter(
+        (c) => makeMatrixColumnKey(c.material, c.dosage, c.unit) !== action.colKey
+      );
+      if (filtered.length === next.extraColumns.length) return state;
+      next.extraColumns = filtered;
+      return pushPresent(state, next);
+    }
+
     case 'APPLY_SHARED_REASON': {
       const trimmed = action.reason.trim();
       if (!trimmed) return state;
@@ -314,6 +325,20 @@ export function matrixDraftReducer(
         revs[s.id] = s.resultsRevision ?? 0;
       }
 
+      // Prune extraColumns whose tests were just cancelled in this save so cancelled columns disappear cleanly
+      const cancelledColKeys = new Set(
+        Object.values(state.present.cancellations).map((c) =>
+          makeMatrixColumnKey(
+            c.originalTest.material,
+            c.originalTest.dosage,
+            c.originalTest.unit
+          )
+        )
+      );
+      const survivingExtraColumns = state.present.extraColumns.filter(
+        (ec) => !cancelledColKeys.has(makeMatrixColumnKey(ec.material, ec.dosage, ec.unit))
+      );
+
       const keep = action.keepExcludedTestIds;
       if (!keep || keep.size === 0) {
         return {
@@ -322,7 +347,7 @@ export function matrixDraftReducer(
             newTests: {},
             updates: {},
             cancellations: {},
-            extraColumns: state.present.extraColumns,
+            extraColumns: survivingExtraColumns,
           },
           future: [],
           baselineSampleRevisions: revs,

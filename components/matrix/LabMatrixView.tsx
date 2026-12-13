@@ -374,18 +374,36 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             (Array.isArray(parsed.snapshot.extraColumns) &&
               parsed.snapshot.extraColumns.length > 0));
         if (hasSavedChanges) {
-          // Always restore previously added extraColumns immediately so empty-lab columns stay visible
+          // Always restore previously added extraColumns immediately so empty-lab columns stay visible,
+          // excluding columns whose tests were already cancelled in Firestore and have 0 active tests
           if (
             Array.isArray(parsed.snapshot.extraColumns) &&
             parsed.snapshot.extraColumns.length > 0 &&
             !isDraftDirty(parsed.snapshot)
           ) {
-            dispatchDraft({
-              type: 'HYDRATE_SAVED_DRAFT',
-              snapshot: parsed.snapshot,
-              baselineSampleRevisions: parsed.baselineSampleRevisions || {},
-              savedAtIso: parsed.savedAtIso || null,
+            const activeKeys = new Set<string>();
+            const cancelledKeys = new Set<string>();
+            for (const s of labSamples) {
+              for (const t of s.results || []) {
+                const ck = makeMatrixColumnKey(t.material, t.dosage, t.unit);
+                if (t.isCancelled) cancelledKeys.add(ck);
+                else activeKeys.add(ck);
+              }
+            }
+            const cleanExtra = parsed.snapshot.extraColumns.filter((ec: PlannedMatrixColumn) => {
+              const ck = makeMatrixColumnKey(ec.material, ec.dosage, ec.unit);
+              return !(cancelledKeys.has(ck) && !activeKeys.has(ck));
             });
+            if (cleanExtra.length > 0) {
+              dispatchDraft({
+                type: 'HYDRATE_SAVED_DRAFT',
+                snapshot: { ...parsed.snapshot, extraColumns: cleanExtra },
+                baselineSampleRevisions: parsed.baselineSampleRevisions || {},
+                savedAtIso: parsed.savedAtIso || null,
+              });
+            } else {
+              localStorage.removeItem(draftStorageKey);
+            }
           } else {
             setStoredDraftCandidate({
               snapshot: parsed.snapshot,
@@ -416,6 +434,8 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             savedAtIso: draftState.lastAutoSavedAtIso || new Date().toISOString(),
           })
         );
+      } else if (!storedDraftCandidate) {
+        localStorage.removeItem(draftStorageKey);
       }
     } catch (e) {
       console.warn('Draft auto-save warning:', e);
@@ -423,6 +443,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
   }, [
     draftStorageKey,
     hasPersistableDraft,
+    storedDraftCandidate,
     draftState.present,
     draftState.baselineSampleRevisions,
     draftState.lastAutoSavedAtIso,
@@ -572,6 +593,47 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [dirtyDraft, isEditMode]);
 
+  // Automatically release this window's Matrix edit lock when leaving LabMatrixView (e.g. switching to Manual Queue tab!)
+  const latestLockCleanupRef = useRef<{
+    isEditMode: boolean;
+    activeLab: LabIdentifier | null;
+    activeLockToken: string | null;
+    lockActor: LockActor | null;
+  }>({
+    isEditMode: false,
+    activeLab: null,
+    activeLockToken: null,
+    lockActor: null,
+  });
+
+  useEffect(() => {
+    latestLockCleanupRef.current = {
+      isEditMode,
+      activeLab,
+      activeLockToken,
+      lockActor,
+    };
+  }, [isEditMode, activeLab, activeLockToken, lockActor]);
+
+  useEffect(() => {
+    return () => {
+      const {
+        isEditMode: wasEditing,
+        activeLab: labToRelease,
+        activeLockToken: tokenToRelease,
+        lockActor: actorToRelease,
+      } = latestLockCleanupRef.current;
+      if (wasEditing && labToRelease && tokenToRelease && actorToRelease) {
+        releaseLabEditLock(
+          labToRelease,
+          tokenToRelease,
+          actorToRelease,
+          'מעבר מסך / יציאה מתצוגת המטריצה'
+        ).catch((err) => console.warn('Auto lock release on unmount warning:', err));
+      }
+    };
+  }, []);
+
   // ---------------------------------------------------------------------------
   // 6. UI BANNERS & MODALS STATE
   // ---------------------------------------------------------------------------
@@ -641,6 +703,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     isExistingSaved: boolean;
   } | null>(null);
   const [inlineReasonInput, setInlineReasonInput] = useState('');
+  const [inlinePopoverError, setInlinePopoverError] = useState<string | null>(null);
 
   const showSuccess = (msg: string) => {
     setBannerError(null);
@@ -1360,8 +1423,10 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     const primary = res.primaryTest;
     const isDraftNew = primary ? Boolean(draftState.present.newTests[primary.id]) : false;
     const existingUpdate = primary ? draftState.present.updates[primary.id] : undefined;
+    const existingCancel = primary ? draftState.present.cancellations[primary.id] : undefined;
 
-    setInlineReasonInput(existingUpdate?.reason || '');
+    setInlinePopoverError(null);
+    setInlineReasonInput(existingUpdate?.reason || existingCancel?.reason || '');
     setInlineEditTarget({
       row,
       col,
@@ -1444,6 +1509,61 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
       setInlineEditTarget(null);
     }
   };
+
+  const handleInlineMarkOrUnmarkCancel = () => {
+    if (!inlineEditTarget || !inlineEditTarget.existingTest || !isEditMode || !windowHoldsValidLock) {
+      return;
+    }
+    const { row, existingTest } = inlineEditTarget;
+    if (draftState.present.cancellations[existingTest.id]) {
+      dispatchDraft({ type: 'UNMARK_TEST_FOR_CANCEL', testId: existingTest.id });
+      setInlineEditTarget(null);
+      return;
+    }
+    if (!inlineReasonInput.trim()) {
+      setInlinePopoverError('נא להזין סיבת ביטול בשדה הסיבה למעלה.');
+      return;
+    }
+    const liveSample = labSamples.find((s) => s.id === row.sampleId);
+    const liveOrig =
+      liveSample?.results?.find((t) => t.id === existingTest.id) || existingTest;
+
+    dispatchDraft({
+      type: 'MARK_TEST_FOR_CANCEL',
+      item: {
+        testId: existingTest.id,
+        sampleId: row.sampleId,
+        sampleInternalId: row.sampleInternalId,
+        isolateId: row.isolateId,
+        isolateLabel: row.displayLabel,
+        originalTest: liveOrig,
+        reason: inlineReasonInput.trim(),
+      },
+    });
+    setInlineEditTarget(null);
+    showSuccess(
+      'הבדיקה סומנה לביטול בטיוטה — לחץ על „סקירה ושמירה” כדי להחיל את הביטול באתר.'
+    );
+  };
+
+  const removableExtraColKeys = useMemo(() => {
+    const activeColKeys = new Set<string>();
+    for (const s of projectedSamples) {
+      for (const t of s.results || []) {
+        if (!t.isCancelled) {
+          activeColKeys.add(makeMatrixColumnKey(t.material, t.dosage, t.unit));
+        }
+      }
+    }
+    const set = new Set<string>();
+    for (const ec of draftState.present.extraColumns) {
+      const ck = makeMatrixColumnKey(ec.material, ec.dosage, ec.unit);
+      if (!activeColKeys.has(ck)) {
+        set.add(ck);
+      }
+    }
+    return set;
+  }, [projectedSamples, draftState.present.extraColumns]);
 
   const handleApplyBulkFill = () => {
     if (!isEditMode || !windowHoldsValidLock || selectedCellKeys.size === 0) return;
@@ -1986,15 +2106,23 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
               <>
                 <div className="space-y-1">
                   <label className="block text-[10px] font-black text-slate-600">
-                    סיבת תיקון (חובה בתיקון בדיקה קיימת):
+                    סיבת תיקון / ביטול (חובה בתיקון או ביטול בדיקה):
                   </label>
                   <input
                     type="text"
                     value={inlineReasonInput}
-                    onChange={(e) => setInlineReasonInput(e.target.value)}
-                    placeholder="למשל: תיקון קריאת צלחת..."
-                    className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      setInlineReasonInput(e.target.value);
+                      if (inlinePopoverError) setInlinePopoverError(null);
+                    }}
+                    placeholder="למשל: בדיקת ניסיון / תיקון קריאה..."
+                    className={`w-full px-2 py-1 text-xs border rounded-lg focus:outline-none focus:border-blue-500 ${
+                      inlinePopoverError ? 'border-red-500 bg-red-50/40' : 'border-slate-300'
+                    }`}
                   />
+                  {inlinePopoverError && (
+                    <p className="text-[10px] font-bold text-red-600">{inlinePopoverError}</p>
+                  )}
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-500 mb-1">
@@ -2031,6 +2159,22 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+                <div className="border-t border-slate-100 pt-1.5">
+                  <button
+                    type="button"
+                    onClick={handleInlineMarkOrUnmarkCancel}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl text-[11px] font-black border transition-colors ${
+                      draftState.present.cancellations[inlineEditTarget.existingTest.id]
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                        : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                    }`}
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {draftState.present.cancellations[inlineEditTarget.existingTest.id]
+                      ? 'בטל סימון לביטול (החזר בדיקה)'
+                      : 'סמן בדיקה לביטול (מחיקה)'}
+                  </button>
                 </div>
               </>
             ) : (
@@ -3041,8 +3185,20 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                 {visibleColumns.map((col) => (
                   <th
                     key={col.colKey}
-                    className="sticky top-0 z-20 bg-slate-100 border-b-2 border-l border-slate-300 px-3 py-2.5 text-center min-w-[148px]"
+                    className="relative sticky top-0 z-20 bg-slate-100 border-b-2 border-l border-slate-300 px-3 py-2.5 text-center min-w-[148px]"
                   >
+                    {removableExtraColKeys.has(col.colKey) && (
+                      <button
+                        type="button"
+                        title="הסר עמודת חומר ריקה זו מהתצוגה"
+                        onClick={() =>
+                          dispatchDraft({ type: 'REMOVE_EXTRA_COLUMN', colKey: col.colKey })
+                        }
+                        className="absolute top-1 left-1 p-0.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <div
                       className="text-xs font-black text-slate-800 whitespace-nowrap"
                       dir="ltr"
