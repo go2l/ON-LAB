@@ -210,6 +210,83 @@ export async function acquireLabEditLock(
 }
 
 /**
+ * Transfers an active lock held by the SAME authenticated user (e.g. after F5 browser refresh or closed tab)
+ * to the current window, rotating `lockToken` and `sessionId` so the previous window is immediately invalidated.
+ */
+export async function transferOwnLabEditLock(
+  lab: string,
+  actor: LockActor
+): Promise<{ lockToken: string; labKey: LabDocKey }> {
+  const canonicalLab = normalizeLabName(lab);
+  const labKey = getLabDocKey(canonicalLab);
+  if (!canonicalLab || !labKey) {
+    throw new Error('לא ניתן לנעול מעבדה שאינה מוגדרת כראוי.');
+  }
+
+  const lockRef = doc(db, 'lab_locks', labKey);
+  const newToken = generateId('lck');
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(lockRef);
+    const nowMs = Date.now();
+
+    if (snap.exists()) {
+      const existing = snap.data() as LabEditLock;
+      if (isLockActive(existing, nowMs) && existing.holderUid !== actor.uid) {
+        const err = new Error(formatActiveLockMessage(existing));
+        err.name = 'LabLockConflictError';
+        throw err;
+      }
+    }
+
+    const nextLock: LabEditLock = {
+      labKey,
+      lab: canonicalLab,
+      isActive: true,
+      holderUid: actor.uid,
+      holderEmail: actor.email.toLowerCase(),
+      holderName: actor.name || actor.email,
+      sessionId: WINDOW_SESSION_ID,
+      lockToken: newToken,
+      acquiredAt: serverTimestamp(),
+      heartbeatAt: serverTimestamp(),
+      expiresAt: null,
+      releasedReason: 'העברת נעילת עריכה עצמית לחלון הנוכחי',
+      releasedByEmail: actor.email.toLowerCase(),
+    };
+
+    tx.set(lockRef, nextLock);
+
+    const auditId = generateId('aud');
+    const auditEvent: LabAuditEvent = {
+      id: auditId,
+      saveBatchId: null,
+      actionType: 'LOCK_ACQUIRED',
+      serverTimestamp: serverTimestamp(),
+      actorUid: actor.uid,
+      actorEmail: actor.email.toLowerCase(),
+      actorName: actor.name || actor.email,
+      lab: canonicalLab,
+      labKey,
+      source: 'LOCK_MANAGER',
+      before: null,
+      after: {
+        holderEmail: actor.email.toLowerCase(),
+        holderName: actor.name || actor.email,
+        sessionId: WINDOW_SESSION_ID,
+        lockToken: newToken,
+      },
+      reason: 'העברת נעילת עריכה עצמית לחלון הנוכחי',
+      executionStatus: 'SUCCESS',
+      description: `הועברה נעילת העריכה של ${actor.name || actor.email} לחלון הנוכחי`,
+    };
+    tx.set(doc(collection(db, 'lab_audit_events'), auditId), auditEvent);
+  });
+
+  return { lockToken: newToken, labKey };
+}
+
+/**
  * Renews the heartbeat timestamp on an active lock held by this exact window and token.
  */
 export async function renewLabEditLockHeartbeat(

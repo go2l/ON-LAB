@@ -193,10 +193,10 @@ service cloud.firestore {
             (resource.data.isActive == false || request.time >= resource.data.heartbeatAt + duration.value(10, 'm')) &&
             request.resource.data.holderUid == request.auth.uid
           ) ||
-          // 2. Current holder renewing heartbeat or releasing own lock
+          // 2. Current holder renewing heartbeat, transferring own session after page refresh, or releasing own lock
           (
             resource.data.holderUid == request.auth.uid &&
-            (request.resource.data.isActive == false || request.resource.data.lockToken == resource.data.lockToken)
+            (request.resource.data.isActive == false || request.resource.data.holderUid == request.auth.uid)
           ) ||
           // 3. System Admin explicit force-release or takeover with mandatory reason
           (

@@ -85,6 +85,7 @@ import {
   LOCK_TTL_MS,
   LOCK_WARNING_MS,
   LockActor,
+  WINDOW_SESSION_ID,
   acquireLabEditLock,
   adminForceReleaseOrTakeoverLock,
   extractTimestampMs,
@@ -94,6 +95,7 @@ import {
   releaseLabEditLock,
   renewLabEditLockHeartbeat,
   subscribeToLabLock,
+  transferOwnLabEditLock,
 } from '../../utils/labLockService';
 import {
   MatrixSaveOperation,
@@ -366,12 +368,31 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
       const raw = localStorage.getItem(draftStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed?.snapshot && isDraftDirty(parsed.snapshot)) {
-          setStoredDraftCandidate({
-            snapshot: parsed.snapshot,
-            baselineSampleRevisions: parsed.baselineSampleRevisions || {},
-            savedAtIso: parsed.savedAtIso || null,
-          });
+        const hasSavedChanges =
+          parsed?.snapshot &&
+          (isDraftDirty(parsed.snapshot) ||
+            (Array.isArray(parsed.snapshot.extraColumns) &&
+              parsed.snapshot.extraColumns.length > 0));
+        if (hasSavedChanges) {
+          // Always restore previously added extraColumns immediately so empty-lab columns stay visible
+          if (
+            Array.isArray(parsed.snapshot.extraColumns) &&
+            parsed.snapshot.extraColumns.length > 0 &&
+            !isDraftDirty(parsed.snapshot)
+          ) {
+            dispatchDraft({
+              type: 'HYDRATE_SAVED_DRAFT',
+              snapshot: parsed.snapshot,
+              baselineSampleRevisions: parsed.baselineSampleRevisions || {},
+              savedAtIso: parsed.savedAtIso || null,
+            });
+          } else {
+            setStoredDraftCandidate({
+              snapshot: parsed.snapshot,
+              baselineSampleRevisions: parsed.baselineSampleRevisions || {},
+              savedAtIso: parsed.savedAtIso || null,
+            });
+          }
         }
       }
     } catch (e) {
@@ -379,12 +400,14 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     }
   }, [draftStorageKey]);
 
-  // Auto-save dirty draft to localStorage
+  // Auto-save dirty draft or custom extraColumns to localStorage
   const dirtyDraft = isDraftDirty(draftState.present);
+  const hasPersistableDraft =
+    dirtyDraft || draftState.present.extraColumns.length > 0;
   useEffect(() => {
     if (!draftStorageKey) return;
     try {
-      if (dirtyDraft) {
+      if (hasPersistableDraft) {
         localStorage.setItem(
           draftStorageKey,
           JSON.stringify({
@@ -399,7 +422,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     }
   }, [
     draftStorageKey,
-    dirtyDraft,
+    hasPersistableDraft,
     draftState.present,
     draftState.baselineSampleRevisions,
     draftState.lastAutoSavedAtIso,
@@ -439,6 +462,27 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     if (isLockHeldByThisWindow(labLock, user?.uid, activeLockToken, nowClockMs)) return null;
     return labLock;
   }, [labLock, user?.uid, activeLockToken, nowClockMs]);
+
+  const isOwnOtherWindowLock = useMemo(
+    () => Boolean(otherHolderActiveLock && user?.uid && otherHolderActiveLock.holderUid === user.uid),
+    [otherHolderActiveLock, user?.uid]
+  );
+
+  // Auto-resume edit mode if this exact JS window session already holds the active lock (e.g. after tab switch inside app)
+  useEffect(() => {
+    if (
+      !isEditMode &&
+      labLock &&
+      user?.uid &&
+      isLockActive(labLock, nowClockMs) &&
+      labLock.holderUid === user.uid &&
+      labLock.sessionId === WINDOW_SESSION_ID
+    ) {
+      setActiveLockToken(labLock.lockToken);
+      setIsEditMode(true);
+      setLockLostMessage(null);
+    }
+  }, [isEditMode, labLock, user?.uid, nowClockMs]);
 
   // Record user activity events while in Edit Mode
   useEffect(() => {
@@ -812,12 +856,14 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
   // ---------------------------------------------------------------------------
   // 9. HANDLERS: START/EXIT EDIT, REFRESH, SAVE, ROLLBACK, EXPORT
   // ---------------------------------------------------------------------------
-  const handleStartEditing = async (hydrateSaved = false) => {
-    if (!activeLab || !lockActor) return;
+  const handleStartEditing = async (hydrateSaved = false): Promise<boolean> => {
+    if (!activeLab || !lockActor) return false;
     setBannerError(null);
     setIsAcquiringLock(true);
     try {
-      const { lockToken } = await acquireLabEditLock(activeLab, lockActor);
+      const { lockToken } = isOwnOtherWindowLock
+        ? await transferOwnLabEditLock(activeLab, lockActor)
+        : await acquireLabEditLock(activeLab, lockActor);
       setActiveLockToken(lockToken);
       setIsEditMode(true);
       setLockLostMessage(null);
@@ -836,8 +882,10 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
       } else if (!dirtyDraft) {
         dispatchDraft({ type: 'REFRESH_BASELINES', samples: labSamples });
       }
+      return true;
     } catch (err: any) {
       setBannerError(err?.message || 'לא ניתן היה לרכוש נעילת עריכה.');
+      return false;
     } finally {
       setIsAcquiringLock(false);
     }
@@ -1606,6 +1654,28 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     setIsAddColModalOpen(true);
   };
 
+  /**
+   * Always-accessible trigger for adding a Material + Concentration column:
+   * If already in Edit Mode, opens the modal immediately; if in View Mode, automatically acquires
+   * the lab edit lock (or transfers own stale lock after page refresh) and opens the modal in one click!
+   */
+  const handleRequestAddColumn = async () => {
+    if (isEditMode && windowHoldsValidLock) {
+      handleOpenAddColumnModal();
+      return;
+    }
+    if (otherHolderActiveLock && !isOwnOtherWindowLock) {
+      setBannerError(
+        `${formatActiveLockMessage(otherHolderActiveLock)} לא ניתן להוסיף עמודות בזמן שמשתמש אחר עורך את המטריצה.`
+      );
+      return;
+    }
+    const ok = await handleStartEditing(Boolean(storedDraftCandidate));
+    if (ok) {
+      handleOpenAddColumnModal();
+    }
+  };
+
   const handleConfirmAddExtraColumn = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanMat = stripInvisibleBidiMarks(newColMaterial).trim();
@@ -2118,12 +2188,16 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             {!isEditMode ? (
               <button
                 type="button"
-                disabled={Boolean(otherHolderActiveLock) || isAcquiringLock}
+                disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
                 onClick={() => handleStartEditing(false)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs md:text-sm font-black bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors"
               >
                 <Unlock className="w-4 h-4" />
-                {isAcquiringLock ? 'רוכש נעילה...' : 'התחל עריכה'}
+                {isAcquiringLock
+                  ? 'רוכש נעילה...'
+                  : isOwnOtherWindowLock
+                  ? 'המשך עריכה בחלון זה'
+                  : 'התחל עריכה'}
               </button>
             ) : (
               <>
@@ -2227,21 +2301,36 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50 border-2 border-amber-300 rounded-2xl px-4 py-3 text-amber-950">
             <div className="flex items-center gap-2.5 text-xs md:text-sm font-black">
               <Lock className="w-5 h-5 text-amber-600 shrink-0" />
-              <span>{formatActiveLockMessage(otherHolderActiveLock)}</span>
+              <span>
+                {formatActiveLockMessage(otherHolderActiveLock)}
+                {isOwnOtherWindowLock ? ' (נעילה שלך מחלון קודם או מלפני רענון הדף)' : ''}
+              </span>
             </div>
-            {isSystemAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setAdminLockReason('');
-                  setAdminLockTakeover(false);
-                  setIsAdminLockModalOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-amber-800 text-white hover:bg-amber-900 text-xs font-bold shrink-0"
-              >
-                שחרר / העבר שליטה (מנהל מערכת)
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isOwnOtherWindowLock && (
+                <button
+                  type="button"
+                  disabled={isAcquiringLock}
+                  onClick={() => handleStartEditing(Boolean(storedDraftCandidate))}
+                  className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white hover:bg-blue-700 text-xs font-black"
+                >
+                  העבר את העריכה לחלון זה והמשך
+                </button>
+              )}
+              {isSystemAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminLockReason('');
+                    setAdminLockTakeover(false);
+                    setIsAdminLockModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-800 text-white hover:bg-amber-900 text-xs font-bold"
+                >
+                  שחרר / העבר שליטה (מנהל מערכת)
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2436,9 +2525,20 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                   ערוך סבב / תוכנית
                 </button>
               )}
+
+              {/* Always-visible Add Material & Concentration button (enters Edit Mode automatically if needed!) */}
+              <button
+                type="button"
+                disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
+                onClick={handleRequestAddColumn}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 disabled:opacity-50 transition-colors shadow-2xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                הוסף חומר וריכוז
+              </button>
             </div>
 
-            {/* Edit-mode shared defaults & Paste / Add Column buttons */}
+            {/* Edit-mode shared defaults & Paste button */}
             {isEditMode && windowHoldsValidLock && (
               <>
                 <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200 text-xs">
@@ -2470,15 +2570,6 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                 >
                   <ClipboardPaste className="w-3.5 h-3.5" />
                   הדבקה מאקסל (Ctrl+V)
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleOpenAddColumnModal}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-50 border border-slate-300"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  הוסף עמודת חומר/ריכוז
                 </button>
               </>
             )}
@@ -2922,13 +3013,11 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
           isFullscreen ? 'flex-1' : 'max-h-[70vh]'
         }`}
       >
-        {visibleRows.length === 0 || visibleColumns.length === 0 ? (
+        {visibleRows.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <p className="text-sm font-bold text-slate-600">
               {labSamples.length === 0
                 ? `טרם הוזנו דגימות המשויכות למעבדת ${formatLabDisplayName(activeLab)}.`
-                : visibleColumns.length === 0
-                ? 'טרם הוגדרו עמודות חומר וריכוז לתצוגה זו. ניתן להוסיף עמודת חומר במצב עריכה או לאפס סינונים.'
                 : 'לא נמצאו תבדידים התואמים לסינון הנוכחי.'}
             </p>
             {activeFiltersCount > 0 && (
@@ -2973,6 +3062,23 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                     )}
                   </th>
                 ))}
+                {/* Direct Table Header Button to Add Material & Concentration Column */}
+                <th className="sticky top-0 z-20 bg-emerald-50/70 border-b-2 border-l border-slate-300 px-3 py-2.5 text-center min-w-[175px]">
+                  <button
+                    type="button"
+                    disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
+                    onClick={handleRequestAddColumn}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shadow-2xs transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    הוסף חומר וריכוז
+                  </button>
+                  {visibleColumns.length === 0 && (
+                    <div className="text-[10px] font-bold text-emerald-900 mt-1">
+                      טרם הוגדרו עמודות חומר במעבדה זו
+                    </div>
+                  )}
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -3002,6 +3108,18 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                     </div>
                   </th>
                   {visibleColumns.map((col, cIdx) => renderDataCell(row, col, rIdx, cIdx))}
+                  <td className="border-b border-l border-slate-200 bg-slate-50/40 px-3 py-2 text-center">
+                    {visibleColumns.length === 0 ? (
+                      <button
+                        type="button"
+                        disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
+                        onClick={handleRequestAddColumn}
+                        className="text-[11px] font-bold text-emerald-700 hover:underline disabled:opacity-40"
+                      >
+                        + הוסף עמודת חומר וריכוז להזנה
+                      </button>
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -3058,6 +3176,31 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                   )}
                 </tr>
               ))}
+              {/* Direct Row Button to Add Material & Concentration */}
+              <tr>
+                <th
+                  scope="row"
+                  className="sticky right-0 z-10 bg-emerald-50/70 border-b border-l-2 border-slate-300 px-3.5 py-3 text-right"
+                >
+                  <button
+                    type="button"
+                    disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
+                    onClick={handleRequestAddColumn}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shadow-2xs transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    הוסף חומר וריכוז
+                  </button>
+                </th>
+                <td
+                  colSpan={visibleRows.length}
+                  className="border-b border-l border-slate-200 bg-slate-50/40 px-4 py-3 text-xs font-bold text-slate-500"
+                >
+                  {visibleColumns.length === 0
+                    ? 'טרם הוגדרו חומרים וריכוזים במעבדה זו — לחץ על „+ הוסף חומר וריכוז” כדי להתחיל.'
+                    : 'הוספת שורת חומר פעיל וריכוז חדש למטריצה'}
+                </td>
+              </tr>
             </tbody>
           </table>
         )}
@@ -3159,12 +3302,12 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
           ) : (
             <button
               type="button"
-              disabled={Boolean(otherHolderActiveLock) || isAcquiringLock}
+              disabled={(Boolean(otherHolderActiveLock) && !isOwnOtherWindowLock) || isAcquiringLock}
               onClick={() => handleStartEditing(false)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-black bg-blue-500 hover:bg-blue-600 disabled:opacity-40 text-white"
             >
               <Unlock className="w-3.5 h-3.5" />
-              התחל עריכה
+              {isOwnOtherWindowLock ? 'המשך עריכה בחלון זה' : 'התחל עריכה'}
             </button>
           )}
         </div>
@@ -3347,21 +3490,36 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                       setNewColDosage(defDos);
                       setNewColDosageSource('auto');
                     }}
-                    onEnterManualMode={() => {
+                    onActivateManualMode={(initialManualText) => {
                       if (newColDosage.trim()) {
                         setNewColPendingConflict({
-                          targetMaterial: '',
+                          targetMaterial: initialManualText || '',
                           currentDosage: newColDosage,
                           newDefaultDosage: null,
                         });
                         return;
                       }
                       setNewColIsManualMat(true);
-                      setNewColMaterial('');
+                      setNewColMaterial(initialManualText || '');
                       setNewColDosage('');
                       setNewColDosageSource('empty');
                     }}
-                    onManualValueChange={(v) => setNewColMaterial(v)}
+                    onSwitchBackToList={() => {
+                      setNewColIsManualMat(false);
+                      setNewColMaterial('');
+                      setNewColDosage('');
+                      setNewColDosageSource('empty');
+                      setNewColPendingConflict(null);
+                    }}
+                    onManualTextChange={(v) => setNewColMaterial(v)}
+                    onClearPresetSelection={() => {
+                      setNewColMaterial('');
+                      if (newColDosageSource === 'auto') {
+                        setNewColDosage('');
+                        setNewColDosageSource('empty');
+                      }
+                      setNewColPendingConflict(null);
+                    }}
                   />
                 </div>
 
@@ -3407,7 +3565,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                             type="button"
                             onClick={() => {
                               setNewColIsManualMat(true);
-                              setNewColMaterial('');
+                              setNewColMaterial(newColPendingConflict.targetMaterial || '');
                               setNewColDosage('');
                               setNewColDosageSource('empty');
                               setNewColPendingConflict(null);
@@ -3420,7 +3578,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                             type="button"
                             onClick={() => {
                               setNewColIsManualMat(true);
-                              setNewColMaterial('');
+                              setNewColMaterial(newColPendingConflict.targetMaterial || '');
                               setNewColDosageSource('manual');
                               setNewColPendingConflict(null);
                             }}
