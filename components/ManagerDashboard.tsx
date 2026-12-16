@@ -233,7 +233,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
     date: new Date().toISOString().split('T')[0]
   });
 
-  const filteredSamples = samples.filter(s => {
+  // Exclude archived samples from system counts and public map
+  const nonArchivedSamples = useMemo(
+    () => samples.filter(s => !s.isArchived),
+    [samples]
+  );
+
+  const filteredSamples = nonArchivedSamples.filter(s => {
     if (s.labStatus === 'נהרסה') return false;
     const matchesSearch = s.internalId.toLowerCase().includes(searchTerm.toLowerCase()) ||
       s.region.includes(searchTerm);
@@ -241,13 +247,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
     return matchesSearch && matchesPathogen;
   });
 
-  const totalResistant = samples.filter(s => {
+  const totalResistant = nonArchivedSamples.filter(s => {
     if (s.labStatus === 'נהרסה') return false;
     const tests = results[s.id];
     return getWorstResistance(tests) === ResistanceCategory.R;
   }).length;
 
-  const resistanceRate = samples.length > 0 ? ((totalResistant / samples.length) * 100).toFixed(1) : "0";
+  const resistanceRate = nonArchivedSamples.length > 0 ? ((totalResistant / nonArchivedSamples.length) * 100).toFixed(1) : "0";
+
+  // Close floating sample card if the selected sample was archived
+  useEffect(() => {
+    if (selectedSample && !nonArchivedSamples.some(s => s.id === selectedSample.id)) {
+      setSelectedSample(null);
+    }
+  }, [nonArchivedSamples, selectedSample?.id]);
 
   // Reset edit state when sample selection changes
   useEffect(() => {
@@ -360,7 +373,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatsCard
           label="סה״כ דגימות במערכת"
-          value={samples.length}
+          value={nonArchivedSamples.length}
           icon={<Database className="w-5 h-5 text-blue-600" />}
         />
         <StatsCard
@@ -371,7 +384,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
         />
         <StatsCard
           label="אזורי פעילות"
-          value={Array.from(new Set(samples.map(s => s.region))).length}
+          value={Array.from(new Set(nonArchivedSamples.map(s => s.region))).length}
           icon={<MapPin className="w-5 h-5 text-green-600" />}
         />
       </div>
@@ -390,7 +403,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
               className="w-full bg-white/90 backdrop-blur-sm border border-slate-200 rounded-xl py-2 px-4 shadow-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all font-sans text-sm"
             >
               <option value="ALL">כל הפתוגנים</option>
-              {Array.from(new Set(samples.map(s => s.pathogen))).map(p => (
+              {Array.from(new Set(nonArchivedSamples.map(s => s.pathogen))).map(p => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
@@ -408,7 +421,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
           </div>
 
           <MapContainer
-            key={`${samples.length}-${searchTerm}`}
+            key={`${nonArchivedSamples.length}-${searchTerm}`}
             center={[31.4, 35.0]}
             zoom={8}
             scrollWheelZoom={true}

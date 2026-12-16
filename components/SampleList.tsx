@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Sample, SampleStatus, SampleEvent, Region } from '../types';
 import {
     Search,
@@ -67,28 +67,37 @@ interface SampleListProps {
     samples: Sample[];
 }
 
+const LAB_STATUS_OPTIONS = ['פעילה', 'בשימור', 'נהרסה', 'לא רלוונטי'] as const;
+
 export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
     const { selectedSampleId, selectSample, deleteSample, updateSample } = useBioshield();
     const { isSystemAdmin, canManageSample } = useAuth();
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('ALL');
+    const [labStatusFilter, setLabStatusFilter] = useState<string>('ALL');
     const [filterPathogen, setFilterPathogen] = useState<string>('ALL');
     const [selectedDetailedSample, setSelectedDetailedSample] = useState<Sample | null>(null);
+
+    // Exclude archived samples from Sample List
+    const nonArchivedSamples = useMemo(
+        () => samples.filter(s => !s.isArchived),
+        [samples]
+    );
 
     // Edit State
     const [isEditing, setIsEditing] = useState(false);
     const [editFormData, setEditFormData] = useState<Partial<Sample>>({});
 
-    // Sync with global selection
+    // Sync with global selection (only non-archived samples)
     useEffect(() => {
         if (selectedSampleId) {
-            const sample = samples.find(s => s.id === selectedSampleId);
-            if (sample) setSelectedDetailedSample(sample);
+            const sample = nonArchivedSamples.find(s => s.id === selectedSampleId);
+            setSelectedDetailedSample(sample || null);
             setIsEditing(false); // Reset edit mode on change
         } else {
             setSelectedDetailedSample(null);
         }
-    }, [selectedSampleId, samples]);
+    }, [selectedSampleId, nonArchivedSamples]);
 
     const handleSelectSample = (sample: Sample | null) => {
         setSelectedDetailedSample(sample);
@@ -116,15 +125,33 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
         }
     };
 
-    const filteredSamples = samples.filter(s => {
+    const getEffectiveLabStatus = (sample: Sample): string => sample.labStatus || 'פעילה';
+
+    const getLabStatusColor = (labStatusVal: string) => {
+        switch (labStatusVal) {
+            case 'פעילה':
+                return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+            case 'בשימור':
+                return 'bg-blue-50 text-blue-700 border-blue-200';
+            case 'נהרסה':
+                return 'bg-rose-50 text-rose-700 border-rose-200';
+            case 'לא רלוונטי':
+                return 'bg-slate-100 text-slate-600 border-slate-200';
+            default:
+                return 'bg-slate-50 text-slate-600 border-slate-200';
+        }
+    };
+
+    const filteredSamples = nonArchivedSamples.filter(s => {
         const matchesSearch = s.internalId.toLowerCase().includes(searchTerm.toLowerCase()) ||
             s.crop.toLowerCase().includes(searchTerm.toLowerCase()) ||
             s.collectorName.toLowerCase().includes(searchTerm.toLowerCase());
 
         const matchesStatus = statusFilter === 'ALL' || s.status === statusFilter;
+        const matchesLabStatus = labStatusFilter === 'ALL' || getEffectiveLabStatus(s) === labStatusFilter;
         const matchesPathogen = filterPathogen === 'ALL' || s.pathogen === filterPathogen;
 
-        return matchesSearch && matchesStatus && matchesPathogen;
+        return matchesSearch && matchesStatus && matchesLabStatus && matchesPathogen;
     });
 
     const getStatusIcon = (status: SampleStatus) => {
@@ -254,7 +281,7 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                     <p className="text-slate-500 text-sm">מעקב שקוף אחר שרשרת הטיפול בדגימות מהשדה למעבדה</p>
                 </div>
 
-                <div className="flex flex-col md:flex-row items-center gap-3 w-full md:w-auto">
+                <div className="flex flex-col md:flex-row flex-wrap items-center gap-3 w-full md:w-auto">
                     <div className="relative w-full md:w-auto">
                         <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                         <input
@@ -272,7 +299,7 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                         onChange={(e) => setFilterPathogen(e.target.value)}
                     >
                         <option value="ALL">כל הפתוגנים</option>
-                        {Array.from(new Set(samples.map(s => s.pathogen))).map(p => (
+                        {Array.from(new Set(nonArchivedSamples.map(s => s.pathogen))).map(p => (
                             <option key={p} value={p}>{p}</option>
                         ))}
                     </select>
@@ -282,9 +309,20 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
                     >
-                        <option value="ALL">כל הסטטוסים</option>
+                        <option value="ALL">כל השלבים בתהליך</option>
                         {Object.values(SampleStatus).map(status => (
                             <option key={status} value={status}>{status}</option>
+                        ))}
+                    </select>
+
+                    <select
+                        className="input-clean py-2.5 text-sm w-full md:w-auto"
+                        value={labStatusFilter}
+                        onChange={(e) => setLabStatusFilter(e.target.value)}
+                    >
+                        <option value="ALL">כל סטטוסי הדגימה</option>
+                        {LAB_STATUS_OPTIONS.map(ls => (
+                            <option key={ls} value={ls}>{ls}</option>
                         ))}
                     </select>
                 </div>
@@ -300,86 +338,103 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                             <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">תאריך דיגום</th>
                             <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">שולח</th>
                             <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">מעבדה יעד</th>
-                            <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">סטטוס עדכני</th>
+                            <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">שלב בתהליך</th>
+                            <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase">סטטוס דגימה</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-50">
-                        {filteredSamples.map((sample) => (
-                            <tr
-                                key={sample.id}
-                                className="hover:bg-slate-50 transition-colors group cursor-pointer"
-                                onClick={() => handleSelectSample(sample)}
-                            >
-                                <td className="px-6 py-4">
-                                    <span className="font-black text-blue-600 tracking-tighter">{sample.internalId}</span>
-                                </td>
-                                <td className="px-6 py-4">
-                                    <div className="font-bold text-slate-700">{sample.crop}</div>
-                                    <div className="text-[10px] text-slate-400">{sample.variety || 'ללא זן'}</div>
-                                </td>
-                                <td className="px-6 py-4 text-sm text-slate-600">
-                                    {formatDate(sample.date)}
-                                </td>
-                                <td className="px-6 py-4 text-sm text-slate-600 font-medium">
-                                    {sample.collectorName}
-                                </td>
-                                <td className="px-6 py-4 text-sm text-slate-600">
-                                    {sample.lab}
-                                </td>
-                                <td className="px-6 py-4">
-                                    <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold ${getStatusColor(sample.status)}`}>
-                                        {getStatusIcon(sample.status)}
-                                        {sample.status}
-                                    </div>
-                                </td>
-                            </tr>
-                        ))}
+                        {filteredSamples.map((sample) => {
+                            const effectiveLabStatus = getEffectiveLabStatus(sample);
+                            return (
+                                <tr
+                                    key={sample.id}
+                                    className="hover:bg-slate-50 transition-colors group cursor-pointer"
+                                    onClick={() => handleSelectSample(sample)}
+                                >
+                                    <td className="px-6 py-4">
+                                        <span className="font-black text-blue-600 tracking-tighter">{sample.internalId}</span>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className="font-bold text-slate-700">{sample.crop}</div>
+                                        <div className="text-[10px] text-slate-400">{sample.variety || 'ללא זן'}</div>
+                                    </td>
+                                    <td className="px-6 py-4 text-sm text-slate-600">
+                                        {formatDate(sample.date)}
+                                    </td>
+                                    <td className="px-6 py-4 text-sm text-slate-600 font-medium">
+                                        {sample.collectorName}
+                                    </td>
+                                    <td className="px-6 py-4 text-sm text-slate-600">
+                                        {sample.lab}
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold ${getStatusColor(sample.status)}`}>
+                                            {getStatusIcon(sample.status)}
+                                            {sample.status}
+                                        </div>
+                                    </td>
+                                    <td className="px-6 py-4">
+                                        <span className={`inline-flex items-center px-3 py-1 rounded-full border text-xs font-bold ${getLabStatusColor(effectiveLabStatus)}`}>
+                                            {effectiveLabStatus}
+                                        </span>
+                                    </td>
+                                </tr>
+                            );
+                        })}
                     </tbody>
                 </table>
 
                 {/* Mobile Card View */}
                 <div className="md:hidden space-y-4 p-4">
-                    {filteredSamples.map((sample) => (
-                        <div
-                            key={sample.id}
-                            onClick={() => handleSelectSample(sample)}
-                            className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm active:scale-[0.98] transition-all"
-                        >
-                            <div className="flex justify-between items-start mb-4">
-                                <div>
-                                    <span className="font-black text-lg text-blue-600 tracking-tighter block mb-1">{sample.internalId}</span>
-                                    <span className="text-xs text-slate-500 font-bold flex items-center gap-1">
-                                        <Clock className="w-3 h-3" />
-                                        {formatDate(sample.date)}
+                    {filteredSamples.map((sample) => {
+                        const effectiveLabStatus = getEffectiveLabStatus(sample);
+                        return (
+                            <div
+                                key={sample.id}
+                                onClick={() => handleSelectSample(sample)}
+                                className="bg-white border border-slate-100 rounded-2xl p-5 shadow-sm active:scale-[0.98] transition-all"
+                            >
+                                <div className="flex justify-between items-start gap-2 mb-4">
+                                    <div>
+                                        <span className="font-black text-lg text-blue-600 tracking-tighter block mb-1">{sample.internalId}</span>
+                                        <span className="text-xs text-slate-500 font-bold flex items-center gap-1">
+                                            <Clock className="w-3 h-3" />
+                                            {formatDate(sample.date)}
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-col items-end gap-1.5">
+                                        <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-bold ${getStatusColor(sample.status)}`}>
+                                            {getStatusIcon(sample.status)}
+                                            <span className="max-w-[110px] truncate">{sample.status}</span>
+                                        </div>
+                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${getLabStatusColor(effectiveLabStatus)}`}>
+                                            סטטוס דגימה: {effectiveLabStatus}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-4 mb-4">
+                                    <div>
+                                        <p className="text-[10px] text-slate-400 font-bold uppercase">גידול</p>
+                                        <p className="text-sm font-bold text-slate-700">{sample.crop}</p>
+                                        <p className="text-[10px] text-slate-400">{sample.variety || 'ללא זן'}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-[10px] text-slate-400 font-bold uppercase">שולח</p>
+                                        <p className="text-sm font-bold text-slate-700 truncate">{sample.collectorName}</p>
+                                    </div>
+                                </div>
+
+                                <div className="pt-3 border-t border-slate-50 flex justify-between items-center text-xs text-slate-500 font-medium">
+                                    <span>{sample.lab}</span>
+                                    <span className="text-blue-600 font-bold flex items-center">
+                                        לפרטים מלאים
+                                        <ChevronRight className="w-4 h-4 mr-1" />
                                     </span>
                                 </div>
-                                <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-bold ${getStatusColor(sample.status)}`}>
-                                    {getStatusIcon(sample.status)}
-                                    <span className="max-w-[80px] truncate">{sample.status}</span>
-                                </div>
                             </div>
-
-                            <div className="grid grid-cols-2 gap-4 mb-4">
-                                <div>
-                                    <p className="text-[10px] text-slate-400 font-bold uppercase">גידול</p>
-                                    <p className="text-sm font-bold text-slate-700">{sample.crop}</p>
-                                    <p className="text-[10px] text-slate-400">{sample.variety || 'ללא זן'}</p>
-                                </div>
-                                <div>
-                                    <p className="text-[10px] text-slate-400 font-bold uppercase">שולח</p>
-                                    <p className="text-sm font-bold text-slate-700 truncate">{sample.collectorName}</p>
-                                </div>
-                            </div>
-
-                            <div className="pt-3 border-t border-slate-50 flex justify-between items-center text-xs text-slate-500 font-medium">
-                                <span>{sample.lab}</span>
-                                <span className="text-blue-600 font-bold flex items-center">
-                                    לפרטים מלאים
-                                    <ChevronRight className="w-4 h-4 mr-1" />
-                                </span>
-                            </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </div>
 
                 {filteredSamples.length === 0 && (
@@ -408,10 +463,13 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10 pb-10 border-b border-slate-100">
                                     <div>
                                         {/* Status & ID Header */}
-                                        <div className="flex items-center gap-4 mb-3">
+                                        <div className="flex flex-wrap items-center gap-3 mb-3">
                                             <span className="text-4xl font-black text-blue-600 tracking-tighter">{selectedDetailedSample.internalId}</span>
                                             <div className={`px-4 py-1 rounded-full border text-sm font-bold ${getStatusColor(selectedDetailedSample.status)}`}>
-                                                {selectedDetailedSample.status}
+                                                שלב בתהליך: {selectedDetailedSample.status}
+                                            </div>
+                                            <div className={`px-4 py-1 rounded-full border text-sm font-bold ${getLabStatusColor(getEffectiveLabStatus(selectedDetailedSample))}`}>
+                                                סטטוס דגימה: {getEffectiveLabStatus(selectedDetailedSample)}
                                             </div>
                                         </div>
                                         {/* Title area (Crop / Variety) */}
@@ -500,7 +558,8 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                                 {renderEditableField('מעבדה יעד', 'lab')}
                                                 {renderEditableField('דחיפות', 'priority')}
                                                 {renderEditableField('אזור', 'region')}
-                                                <DetailItem label="סטטוס דגימה (פיזי)" value={selectedDetailedSample.labStatus || 'פעילה'} />
+                                                <DetailItem label="שלב בתהליך" value={selectedDetailedSample.status} />
+                                                <DetailItem label="סטטוס דגימה" value={getEffectiveLabStatus(selectedDetailedSample)} />
 
                                                 {/* Coordinates Section */}
                                                 {isEditing ? (

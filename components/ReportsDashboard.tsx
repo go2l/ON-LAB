@@ -68,9 +68,11 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
     ]);
     const [activeSheetId, setActiveSheetId] = useState<string>('1');
 
-    // 3. Filter Logic
+    // 3. Filter Logic (exclude archived samples from reports & preview)
     const filteredSamples = useMemo(() => {
         return samples.filter(sample => {
+            if (sample.isArchived) return false;
+
             // Lab Filter
             if (selectedLab !== 'כל המעבדות' && sample.lab !== selectedLab) return false;
 
