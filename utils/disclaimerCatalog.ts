@@ -22,6 +22,9 @@ export const DISCLAIMER_SHORT_CARD_LINK_LABEL = 'לקריאת ההבהרה המ�
 
 export const DISCLAIMER_FOOTER_LINK_LABEL = 'הבהרה בדבר מטרת המיזם ומשמעות הנתונים';
 
+export const DISCLAIMER_FOOTER_FUNDING_TEXT =
+  'המיזם ממומן במסגרת קרן התמיכה במו״פים של המדען הראשי של משרד החקלאות וביטחון המזון וקרן קיימת לישראל.';
+
 export const DISCLAIMER_CHECKBOX_LABEL =
   'קראתי והבנתי את ההבהרה בדבר מטרת המיזם ומשמעות הנתונים.';
 

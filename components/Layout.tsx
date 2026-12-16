@@ -21,7 +21,10 @@ import {
 import { AccessibilityWidget } from './AccessibilityWidget';
 import { formatLabDisplayName } from '../utils/labs';
 import { useDisclaimer } from '../context/DisclaimerContext';
-import { DISCLAIMER_FOOTER_LINK_LABEL } from '../utils/disclaimerCatalog';
+import {
+  DISCLAIMER_FOOTER_FUNDING_TEXT,
+  DISCLAIMER_FOOTER_LINK_LABEL,
+} from '../utils/disclaimerCatalog';
 import {
   IS_LOCAL_TEST_SANDBOX,
   applySandboxUrlParams,
@@ -270,7 +273,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           </div>
 
           <footer className="mt-8 md:mt-12 py-6 md:py-8 border-t border-slate-200 text-center">
-            <div className="mb-2.5">
+            <div className="mb-1.5">
               <button
                 type="button"
                 onClick={() => openDisclaimerModal()}
@@ -280,6 +283,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                 {DISCLAIMER_FOOTER_LINK_LABEL}
               </button>
             </div>
+            <p
+              className="text-[11px] md:text-xs text-slate-500 font-medium mb-2.5"
+              data-testid="footer-funding-text"
+            >
+              {DISCLAIMER_FOOTER_FUNDING_TEXT}
+            </p>
             <p className="text-[10px] md:text-xs text-slate-400 mb-1">© {currentDateTime.getFullYear()} ON-LAB-IL - הפורטל הלאומי לאיגוד המידע לעמידות לפונגצידים. כל הזכויות שמורות.</p>
             <p className="text-[10px] md:text-xs text-slate-400 font-medium">יוצר המערכת: אוהד נוריאל ohad.agri@gmail.com</p>
           </footer>
