@@ -6,6 +6,7 @@ import { formatIsraelDateTime } from '../utils/disclaimerCatalog';
 import { IS_LOCAL_TEST_SANDBOX, getSandboxState, subscribeSandbox } from '../utils/devTestSandbox';
 import { Calendar, Filter, Download, Search, ShieldAlert, User, Clock, CheckCircle2, XCircle, FileSpreadsheet, Eye, Maximize2, Minimize2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { FracBadge } from './FracBadge';
 
 export const ActivityLogPage: React.FC = () => {
     const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -214,7 +215,16 @@ export const ActivityLogPage: React.FC = () => {
                     {Object.entries(val).map(([k, v]) => (
                         <div key={k} className="flex flex-col sm:flex-row sm:gap-2">
                             <span className="font-bold text-slate-600 min-w-[80px] shrink-0">{translateKey(k)}:</span>
-                            <span className="text-slate-800 break-words flex-1">{formatValue(v)}</span>
+                            <span className="text-slate-800 break-words flex-1">
+                                {(k === 'material' || k === 'treatmentMaterial') && typeof v === 'string' ? (
+                                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                                        <span dir="auto">{v}</span>
+                                        <FracBadge material={v} size="xs" />
+                                    </span>
+                                ) : (
+                                    formatValue(v)
+                                )}
+                            </span>
                         </div>
                     ))}
                 </div>

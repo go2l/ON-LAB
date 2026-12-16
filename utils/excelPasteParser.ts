@@ -1,5 +1,6 @@
 import { ResistanceCategory, SensitivityTest } from '../types';
 import { stripInvisibleBidiMarks } from './labs';
+import { getCanonicalMaterialMatchKey } from './frac';
 import {
   MatrixColumnDef,
   MatrixIsolateRow,
@@ -121,12 +122,22 @@ function matchIsolateHeader(
   return { row: null, isAmbiguous: false };
 }
 
+function stripOptionalFracAnnotation(text: string): string {
+  return text
+    .replace(/\(\s*FRAC\s+[A-Z0-9]+(?:\s*\+\s*[A-Z0-9]+)*\s*\)/gi, ' ')
+    .replace(/\[\s*FRAC\s+[A-Z0-9]+(?:\s*\+\s*[A-Z0-9]+)*\s*\]/gi, ' ')
+    .replace(/(?:\s*[—–\-|]\s*)?\bFRAC\s+[A-Z0-9]+(?:\s*\+\s*[A-Z0-9]+)*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function matchMaterialColumnHeader(
   headerRaw: string,
   visibleColumns: MatrixColumnDef[]
 ): { col: MatrixColumnDef | null; isAmbiguous: boolean } {
-  const cleaned = stripInvisibleBidiMarks(headerRaw).replace(/\s+/g, ' ').trim();
-  if (!cleaned) return { col: null, isAmbiguous: false };
+  const rawCleaned = stripInvisibleBidiMarks(headerRaw).replace(/\s+/g, ' ').trim();
+  if (!rawCleaned) return { col: null, isAmbiguous: false };
+  const cleaned = stripOptionalFracAnnotation(rawCleaned) || rawCleaned;
   const lower = cleaned.toLowerCase();
 
   // 1. Exact headerLabel match (e.g. "Azoxystrobin — 500 PPM" or with '-'/'–')
@@ -139,12 +150,12 @@ function matchMaterialColumnHeader(
   // 2. Parse "Material — Dosage Unit" or "Material (Dosage PPM)" or "Material Dosage"
   const partsMatch = cleaned.match(/^(.+?)(?:\s*[—–\-|(]\s*|\s+)(\d+(?:\.\d+)?)\s*(ppm|%|mg\/l)?\)?$/i);
   if (partsMatch) {
-    const matPart = partsMatch[1].trim().toLowerCase();
+    const matKey = getCanonicalMaterialMatchKey(partsMatch[1]);
     const dosPart = normalizeDosageString(partsMatch[2]).toLowerCase();
     const unitPart = partsMatch[3] ? normalizeUnit(partsMatch[3]) : null;
 
     const matched = visibleColumns.filter((c) => {
-      const sameMat = c.material.toLowerCase() === matPart;
+      const sameMat = getCanonicalMaterialMatchKey(c.material) === matKey;
       const sameDos = c.dosage.toLowerCase() === dosPart;
       const sameUnit = !unitPart || c.unit.toUpperCase() === unitPart;
       return sameMat && sameDos && sameUnit;
@@ -155,7 +166,10 @@ function matchMaterialColumnHeader(
   }
 
   // 3. Material-only header: allowed ONLY if there is a single unambiguous visible column for that material!
-  const byMaterialOnly = visibleColumns.filter((c) => c.material.toLowerCase() === lower);
+  const targetMatKey = getCanonicalMaterialMatchKey(cleaned);
+  const byMaterialOnly = visibleColumns.filter(
+    (c) => getCanonicalMaterialMatchKey(c.material) === targetMatKey
+  );
   if (byMaterialOnly.length === 1) return { col: byMaterialOnly[0], isAmbiguous: false };
   if (byMaterialOnly.length > 1) return { col: null, isAmbiguous: true };
 

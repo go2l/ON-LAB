@@ -18,6 +18,8 @@ import {
   DraftNewTestItem,
   DraftUpdateTestItem,
 } from '../../utils/matrixDraftReducer';
+import { getFracLabelForMaterial } from '../../utils/frac';
+import { FracBadge } from '../FracBadge';
 
 interface MatrixPasteModalProps {
   initialClipboardText: string;
@@ -371,11 +373,14 @@ export const MatrixPasteModal: React.FC<MatrixPasteModalProps> = ({
                   >
                     <option value="">בחר התאמה מהתצוגה הגלויה...</option>
                     {orientation === 'ISOLATES_ROWS'
-                      ? visibleColumns.map((c) => (
-                          <option key={c.colKey} value={c.colKey}>
-                            {c.headerLabel}
-                          </option>
-                        ))
+                      ? visibleColumns.map((c) => {
+                          const fracLbl = getFracLabelForMaterial(c.material);
+                          return (
+                            <option key={c.colKey} value={c.colKey}>
+                              {c.headerLabel}{fracLbl ? ` (${fracLbl})` : ''}
+                            </option>
+                          );
+                        })
                       : visibleRows.map((r) => (
                           <option key={r.rowKey} value={r.rowKey}>
                             {r.displayLabel}
@@ -407,11 +412,14 @@ export const MatrixPasteModal: React.FC<MatrixPasteModalProps> = ({
                             {r.displayLabel}
                           </option>
                         ))
-                      : visibleColumns.map((c) => (
-                          <option key={c.colKey} value={c.colKey}>
-                            {c.headerLabel}
-                          </option>
-                        ))}
+                      : visibleColumns.map((c) => {
+                          const fracLbl = getFracLabelForMaterial(c.material);
+                          return (
+                            <option key={c.colKey} value={c.colKey}>
+                              {c.headerLabel}{fracLbl ? ` (${fracLbl})` : ''}
+                            </option>
+                          );
+                        })}
                   </select>
                 </div>
               ))}
@@ -429,7 +437,11 @@ export const MatrixPasteModal: React.FC<MatrixPasteModalProps> = ({
                 {analysis.invalidCells.map((ic, idx) => (
                   <li key={idx} className="text-red-700 font-medium">
                     • תבדיד <strong>{ic.isolateRow.displayLabel}</strong> /{' '}
-                    <span dir="ltr">{ic.materialCol.headerLabel}</span>: {ic.error}
+                    <span dir="ltr" className="inline-flex flex-wrap items-center gap-1">
+                      <span>{ic.materialCol.headerLabel}</span>
+                      <FracBadge material={ic.materialCol.material} size="xs" />
+                    </span>
+                    : {ic.error}
                   </li>
                 ))}
               </ul>
@@ -461,7 +473,10 @@ export const MatrixPasteModal: React.FC<MatrixPasteModalProps> = ({
                           {vc.isolateRow.displayLabel}
                         </td>
                         <td className="px-4 py-2 font-bold text-slate-700" dir="ltr">
-                          {vc.materialCol.headerLabel}
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <span>{vc.materialCol.headerLabel}</span>
+                            <FracBadge material={vc.materialCol.material} size="xs" />
+                          </span>
                         </td>
                         <td className="px-4 py-2">
                           {vc.effectiveAction === 'CREATE_NEW' && (

@@ -1,4 +1,5 @@
 import { LabDocKey } from '../types';
+import { getCanonicalMaterialMatchKey } from './frac';
 
 export const LAB_BAR_ILAN = 'בר אילן - יריב בן נעים' as const;
 export const LAB_EDEN = 'תחנת עדן - נדב ניצן' as const;
@@ -32,13 +33,13 @@ export function stripInvisibleBidiMarks(text?: string | null): string {
 export const BAR_ILAN_ACTIVE_INGREDIENTS = [
   'Azoxystrobin',
   'Bupirimate',
-  'Boscalid + pyraclostrobin',
+  'Boscalid + Pyraclostrobin',
   'Carbendazim',
   'Metrafenone',
   'Flutianil',
-  'Solfur W.P',
+  'Sulfur W.P.',
   'Polyoxin',
-  'Penoconozole',
+  'Penconazole',
 ] as const;
 
 export type BarIlanPresetMaterial = (typeof BAR_ILAN_ACTIVE_INGREDIENTS)[number];
@@ -49,25 +50,39 @@ export type BarIlanPresetMaterial = (typeof BAR_ILAN_ACTIVE_INGREDIENTS)[number]
 export const BAR_ILAN_DEFAULT_DOSAGES_PPM: Readonly<Record<BarIlanPresetMaterial, string>> = Object.freeze({
   Azoxystrobin: '500',
   Bupirimate: '2000',
-  'Boscalid + pyraclostrobin': '500',
+  'Boscalid + Pyraclostrobin': '500',
   Carbendazim: '1000',
   Metrafenone: '670',
   Flutianil: '200',
-  'Solfur W.P': '5000',
+  'Sulfur W.P.': '5000',
   Polyoxin: '250',
-  Penoconozole: '1000',
+  Penconazole: '1000',
 });
 
+const BAR_ILAN_PRESET_BY_CANONICAL_KEY: ReadonlyMap<string, BarIlanPresetMaterial> = new Map(
+  BAR_ILAN_ACTIVE_INGREDIENTS.map((item) => [getCanonicalMaterialMatchKey(item), item])
+);
+
+/**
+ * Resolves a material name (including legacy spelling variants such as "Penoconozole",
+ * "Penoconazole", "Solfur W.P", or "Boscalid + pyraclostrobin") to its canonical Bar-Ilan preset,
+ * without mutating stored Firestore records.
+ */
+export function resolveBarIlanPresetMaterial(material?: string | null): BarIlanPresetMaterial | null {
+  if (!material) return null;
+  const key = getCanonicalMaterialMatchKey(material);
+  if (!key) return null;
+  return BAR_ILAN_PRESET_BY_CANONICAL_KEY.get(key) || null;
+}
+
 export function isBarIlanPresetMaterial(material?: string | null): material is BarIlanPresetMaterial {
-  if (!material) return false;
-  return (BAR_ILAN_ACTIVE_INGREDIENTS as readonly string[]).includes(material.trim());
+  return resolveBarIlanPresetMaterial(material) !== null;
 }
 
 export function getBarIlanDefaultDosage(material?: string | null): string | null {
-  if (!material) return null;
-  const trimmed = material.trim();
-  if (isBarIlanPresetMaterial(trimmed)) {
-    return BAR_ILAN_DEFAULT_DOSAGES_PPM[trimmed];
+  const preset = resolveBarIlanPresetMaterial(material);
+  if (preset) {
+    return BAR_ILAN_DEFAULT_DOSAGES_PPM[preset];
   }
   return null;
 }

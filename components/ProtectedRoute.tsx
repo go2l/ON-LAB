@@ -3,11 +3,11 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 interface ProtectedRouteProps {
-    requiredRole?: 'sampler' | 'lab_monitor' | 'system_admin';
+    requiredRole?: 'sampler' | 'lab_monitor' | 'reports' | 'system_admin';
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ requiredRole }) => {
-    const { user, loading, isSampler, canAccessLabMonitor, isSystemAdmin } = useAuth();
+    const { user, loading, isSampler, canAccessLabMonitor, canAccessReports, isSystemAdmin } = useAuth();
     const location = useLocation();
     const authorizedLabMonitorPathRef = useRef<string | null>(null);
 
@@ -16,6 +16,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ requiredRole }) 
         if (!requiredRole) return true;
         if (requiredRole === 'system_admin') return isSystemAdmin;
         if (requiredRole === 'lab_monitor') return canAccessLabMonitor;
+        if (requiredRole === 'reports') return canAccessReports;
         if (requiredRole === 'sampler') return isSampler;
         return false;
     })();

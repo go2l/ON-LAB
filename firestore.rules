@@ -383,11 +383,24 @@ service cloud.firestore {
       allow create: if isSamplerOrAbove() &&
         hasAcceptedActiveDisclaimer() &&
         request.resource.data.isArchived == false &&
+        (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == null || request.resource.data.createdByUid == request.auth.uid) &&
+        (!('createdByEmail' in request.resource.data) || request.resource.data.createdByEmail == null || request.resource.data.createdByEmail == userEmail()) &&
+        (!('additionalCollectorEmail' in request.resource.data) || request.resource.data.additionalCollectorEmail == null || request.resource.data.additionalCollectorEmail == '' || (request.resource.data.additionalCollectorEmail is string && request.resource.data.additionalCollectorEmail.lower().matches('^[a-z0-9._%+-]+@gmail\\.com$'))) &&
         (!('results' in request.resource.data) || (request.resource.data.results is list && request.resource.data.results.size() == 0)) &&
         (!('fieldTrials' in request.resource.data) || (request.resource.data.fieldTrials is list && request.resource.data.fieldTrials.size() == 0)) &&
         (isSystemAdmin() || request.resource.data.status == 'ממתינה לאישור קבלה במעבדה');
       allow update: if hasAcceptedActiveDisclaimer() &&
         passesLabLockCoordination(resource.data) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['additionalCollectorEmail']) ||
+          !('additionalCollectorEmail' in request.resource.data) ||
+          request.resource.data.additionalCollectorEmail == null ||
+          request.resource.data.additionalCollectorEmail == '' ||
+          (
+            request.resource.data.additionalCollectorEmail is string &&
+            request.resource.data.additionalCollectorEmail.lower().matches('^[a-z0-9._%+-]+@gmail\\.com$')
+          )
+        ) &&
         // Append-only history trail enforcement
         (
           !('history' in resource.data) ||

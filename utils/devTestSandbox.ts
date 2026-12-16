@@ -210,6 +210,8 @@ function createInitialSandboxState(): SandboxState {
         collectorName: 'דנה כהן',
         collectorPhone: '050-0000004',
         collectorEmail: 'dana.sampler@example.org',
+        createdByUid: 'uid-dana-sampler',
+        createdByEmail: 'dana.sampler@example.org',
         date: '2026-11-20T08:00:00.000Z',
         region: Region.BESOR,
         crop: Crop.EGGPLANT,
@@ -269,6 +271,8 @@ function createInitialSandboxState(): SandboxState {
         collectorName: 'רועי לוי',
         collectorPhone: '050-0000005',
         collectorEmail: 'new.researcher@example.org',
+        createdByUid: 'uid-new-researcher',
+        createdByEmail: 'new.researcher@example.org',
         date: '2026-12-02T09:30:00.000Z',
         region: Region.ARAVA,
         crop: Crop.PEPPER,
@@ -437,6 +441,14 @@ export function sandboxSetForceNextAcceptanceFailure(fail: boolean): void {
 export function sandboxReset(): void {
   state = createInitialSandboxState();
   persistSandboxState();
+}
+
+export function sandboxAddSample(newSample: Omit<Sample, 'id'>): string {
+  const s = loadSandboxState();
+  const id = `sandbox-sample-${Date.now()}`;
+  s.samples.unshift({ id, ...newSample });
+  persistSandboxState();
+  return id;
 }
 
 export function sandboxRecordAcceptance(params: {

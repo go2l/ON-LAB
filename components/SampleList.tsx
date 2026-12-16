@@ -22,13 +22,15 @@ import {
     Save,
     Sprout
 } from 'lucide-react';
-import { useBioshield } from '../context/BioshieldContext';
+import { useBioshield, isValidGmailAddress } from '../context/BioshieldContext';
 import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/dateFormatter';
 import { CITIES } from '../cities';
 import { LAB_OPTIONS_LIST, formatLabDisplayName } from '../utils/labs';
 import { getActiveSensitivityTests } from '../utils/matrixEngine';
 import { LabConcentrationNotice } from './LabConcentrationNotice';
+import { FracBadge } from './FracBadge';
+import { FracSourceFootnote } from './FracSourceFootnote';
 
 const REGION_CENTERS = [
   { region: Region.ARAVA, lat: 30.2, lng: 35.1 },
@@ -71,33 +73,57 @@ const LAB_STATUS_OPTIONS = ['פעילה', 'בשימור', 'נהרסה', 'לא ר
 
 export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
     const { selectedSampleId, selectSample, deleteSample, updateSample } = useBioshield();
-    const { isSystemAdmin, canManageSample } = useAuth();
+    const {
+        isSystemAdmin,
+        isLabManager,
+        isFieldSampler,
+        canManageSample,
+        canViewSampleInList,
+        isOwnSample
+    } = useAuth();
+    const isManager = isSystemAdmin || isLabManager;
+    const [managerScope, setManagerScope] = useState<'ALL' | 'MINE'>('ALL');
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<string>('ALL');
     const [labStatusFilter, setLabStatusFilter] = useState<string>('ALL');
     const [filterPathogen, setFilterPathogen] = useState<string>('ALL');
     const [selectedDetailedSample, setSelectedDetailedSample] = useState<Sample | null>(null);
 
-    // Exclude archived samples from Sample List
-    const nonArchivedSamples = useMemo(
-        () => samples.filter(s => !s.isArchived),
-        [samples]
+    const allAuthorizedNonArchivedSamples = useMemo(
+        () => samples.filter(s => !s.isArchived && canViewSampleInList(s)),
+        [samples, canViewSampleInList]
     );
+
+    const ownNonArchivedCount = useMemo(
+        () => allAuthorizedNonArchivedSamples.filter(s => isOwnSample(s)).length,
+        [allAuthorizedNonArchivedSamples, isOwnSample]
+    );
+
+    // Exclude archived samples; managers see ALL samples by default (with optional 'MINE' filter), while field samplers are strictly restricted to their own
+    const nonArchivedSamples = useMemo(() => {
+        if (isManager && managerScope === 'MINE') {
+            return allAuthorizedNonArchivedSamples.filter(s => isOwnSample(s));
+        }
+        return allAuthorizedNonArchivedSamples;
+    }, [allAuthorizedNonArchivedSamples, isManager, managerScope, isOwnSample]);
 
     // Edit State
     const [isEditing, setIsEditing] = useState(false);
     const [editFormData, setEditFormData] = useState<Partial<Sample>>({});
 
-    // Sync with global selection (only non-archived samples)
+    // Sync with global selection (only non-archived authorized samples)
     useEffect(() => {
         if (selectedSampleId) {
-            const sample = nonArchivedSamples.find(s => s.id === selectedSampleId);
+            const sample = allAuthorizedNonArchivedSamples.find(s => s.id === selectedSampleId);
+            if (sample && isManager && managerScope === 'MINE' && !isOwnSample(sample)) {
+                setManagerScope('ALL');
+            }
             setSelectedDetailedSample(sample || null);
             setIsEditing(false); // Reset edit mode on change
         } else {
             setSelectedDetailedSample(null);
         }
-    }, [selectedSampleId, nonArchivedSamples]);
+    }, [selectedSampleId, allAuthorizedNonArchivedSamples]);
 
     const handleSelectSample = (sample: Sample | null) => {
         setSelectedDetailedSample(sample);
@@ -113,14 +139,23 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
 
     const handleSaveEdit = async () => {
         if (selectedDetailedSample && updateSample) {
+            const trimmedAdditional = String(editFormData.additionalCollectorEmail || '').trim().toLowerCase();
+            if (trimmedAdditional && !isValidGmailAddress(trimmedAdditional)) {
+                alert('בשדה „דוא״ל דוגם נוסף” ניתן להזין כתובת ג׳ימייל (@gmail.com) בלבד.');
+                return;
+            }
+            const normalizedEditData: Partial<Sample> = {
+                ...editFormData,
+                additionalCollectorEmail: trimmedAdditional,
+            };
             try {
-                await updateSample(selectedDetailedSample.id, editFormData);
+                await updateSample(selectedDetailedSample.id, normalizedEditData);
                 // Update local state immediately for UI responsiveness
-                setSelectedDetailedSample({ ...selectedDetailedSample, ...editFormData } as Sample);
+                setSelectedDetailedSample({ ...selectedDetailedSample, ...normalizedEditData } as Sample);
                 setIsEditing(false);
                 alert('עודכן בהצלחה');
-            } catch (e) {
-                alert('שגיאה בעדכון: ' + e);
+            } catch (e: any) {
+                alert('שגיאה בעדכון: ' + (e?.message || e));
             }
         }
     };
@@ -143,9 +178,12 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
     };
 
     const filteredSamples = nonArchivedSamples.filter(s => {
-        const matchesSearch = s.internalId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            s.crop.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            s.collectorName.toLowerCase().includes(searchTerm.toLowerCase());
+        const q = searchTerm.toLowerCase();
+        const matchesSearch = s.internalId.toLowerCase().includes(q) ||
+            s.crop.toLowerCase().includes(q) ||
+            s.collectorName.toLowerCase().includes(q) ||
+            (s.collectorEmail && s.collectorEmail.toLowerCase().includes(q)) ||
+            (s.additionalCollectorEmail && s.additionalCollectorEmail.toLowerCase().includes(q));
 
         const matchesStatus = statusFilter === 'ALL' || s.status === statusFilter;
         const matchesLabStatus = labStatusFilter === 'ALL' || getEffectiveLabStatus(s) === labStatusFilter;
@@ -277,11 +315,44 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
         <div className="space-y-6 animate-fade-in" dir="rtl">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                    <h2 className="text-2xl font-black text-slate-800">רשימת הדגימות במערכת</h2>
-                    <p className="text-slate-500 text-sm">מעקב שקוף אחר שרשרת הטיפול בדגימות מהשדה למעבדה</p>
+                    <h2 className="text-2xl font-black text-slate-800">
+                        {isFieldSampler ? 'רשימת הדגימות שלי' : 'רשימת הדגימות במערכת'}
+                    </h2>
+                    <p className="text-slate-500 text-sm">
+                        {isFieldSampler
+                            ? 'מעקב אחר שרשרת הטיפול והתוצאות עבור הדגימות המשויכות לחשבונך בלבד'
+                            : 'מעקב שקוף אחר שרשרת הטיפול בדגימות מהשדה למעבדה'}
+                    </p>
                 </div>
 
                 <div className="flex flex-col md:flex-row flex-wrap items-center gap-3 w-full md:w-auto">
+                    {isManager && (
+                        <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 w-full md:w-auto">
+                            <button
+                                type="button"
+                                onClick={() => setManagerScope('ALL')}
+                                className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                    managerScope === 'ALL'
+                                        ? 'bg-white text-blue-600 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-700'
+                                }`}
+                            >
+                                כל הדגימות ({allAuthorizedNonArchivedSamples.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setManagerScope('MINE')}
+                                className={`flex-1 md:flex-none px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                    managerScope === 'MINE'
+                                        ? 'bg-white text-blue-600 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-700'
+                                }`}
+                            >
+                                הדגימות שלי ({ownNonArchivedCount})
+                            </button>
+                        </div>
+                    )}
+
                     <div className="relative w-full md:w-auto">
                         <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                         <input
@@ -442,7 +513,11 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                         <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-4 border border-slate-100">
                             <Search className="w-6 h-6 text-slate-300" />
                         </div>
-                        <p className="font-bold text-slate-400">לא נמצאו דגימות התואמות לחיפוש</p>
+                        <p className="font-bold text-slate-400">
+                            {isFieldSampler && nonArchivedSamples.length === 0
+                                ? 'לא נמצאו דגימות המשויכות לחשבונך'
+                                : 'לא נמצאו דגימות התואמות לחיפוש'}
+                        </p>
                     </div>
                 )}
             </div>
@@ -605,10 +680,37 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                                 <div className="col-span-1 md:col-span-2 pt-4 border-t border-slate-200 mt-2">
                                                     <h5 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-3">פרטי הדוגם</h5>
                                                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                                        {renderEditableField('שם הדוגם', 'collectorName')}
+                                                        {renderEditableField('שם הדוגם (קרדיט)', 'collectorName')}
                                                         {renderEditableField('טלפון', 'collectorPhone')}
                                                         {renderEditableField('אימייל', 'collectorEmail')}
                                                     </div>
+                                                    {(isEditing || selectedDetailedSample.additionalCollectorEmail) && (
+                                                        <div className="mt-4 pt-3 border-t border-slate-100">
+                                                            {isEditing ? (
+                                                                <div>
+                                                                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-1">
+                                                                        אימייל דוגם נוסף למתן גישה (Gmail בלבד)
+                                                                    </p>
+                                                                    <input
+                                                                        type="email"
+                                                                        dir="ltr"
+                                                                        placeholder="example@gmail.com"
+                                                                        className="w-full bg-blue-50/50 border border-blue-200 rounded-lg px-2 py-1 text-sm font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 text-left"
+                                                                        value={(editFormData.additionalCollectorEmail as string) || ''}
+                                                                        onChange={e => setEditFormData(prev => ({ ...prev, additionalCollectorEmail: e.target.value }))}
+                                                                    />
+                                                                    <p className="text-[11px] text-blue-700 font-medium mt-1">
+                                                                        הערה: אפשר להוסיף רק מייל של ג׳ימייל (<span dir="ltr" className="font-mono">@gmail.com</span>).
+                                                                    </p>
+                                                                </div>
+                                                            ) : (
+                                                                <DetailItem
+                                                                    label="אימייל דוגם נוסף (גישה לדגימה)"
+                                                                    value={String(selectedDetailedSample.additionalCollectorEmail || '-')}
+                                                                />
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         </div>
@@ -720,8 +822,11 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                                     <div className="space-y-3">
                                                         {selectedDetailedSample.pesticideHistory.map(p => (
                                                             <div key={p.id} className="flex items-center justify-between p-4 bg-white border border-slate-100 rounded-2xl">
-                                                                <div className="flex items-center gap-6 text-sm">
-                                                                    <span className="font-black text-slate-800">{p.material}</span>
+                                                                <div className="flex flex-wrap items-center gap-4 md:gap-6 text-sm">
+                                                                    <span className="font-black text-slate-800 inline-flex flex-wrap items-center gap-1.5">
+                                                                        <span dir="auto">{p.material}</span>
+                                                                        <FracBadge material={p.material} size="xs" />
+                                                                    </span>
                                                                     <span className="text-slate-400">{p.date}</span>
                                                                     <span className="text-blue-600 font-bold">{p.dosage}</span>
                                                                 </div>
@@ -747,19 +852,25 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                             <div className="mb-6">
                                                 <h5 className="text-xs font-bold text-slate-500 mb-3">בדיקות רגישות (צלחות פטרי):</h5>
                                                 {getActiveSensitivityTests(selectedDetailedSample.results).length > 0 ? (
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                                        {getActiveSensitivityTests(selectedDetailedSample.results).map(test => (
-                                                            <div key={test.id} className="bg-white border border-slate-100 p-4 rounded-2xl flex justify-between items-center shadow-sm">
-                                                                <div>
-                                                                    <span className="font-black text-slate-800 block text-sm">{test.material}</span>
-                                                                    <span className="text-xs text-slate-400 font-bold">{test.dosage} {test.unit || 'PPM'}</span>
+                                                    <>
+                                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                            {getActiveSensitivityTests(selectedDetailedSample.results).map(test => (
+                                                                <div key={test.id} className="bg-white border border-slate-100 p-4 rounded-2xl flex justify-between items-center gap-3 shadow-sm">
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                                                                            <span dir="auto" className="font-black text-slate-800 text-sm">{test.material}</span>
+                                                                            <FracBadge material={test.material} size="xs" />
+                                                                        </div>
+                                                                        <span dir="ltr" className="text-xs text-slate-400 font-bold">{test.dosage} {test.unit || 'PPM'}</span>
+                                                                    </div>
+                                                                    <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 shrink-0">
+                                                                        {test.category}
+                                                                    </span>
                                                                 </div>
-                                                                <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
-                                                                    {test.category}
-                                                                </span>
-                                                            </div>
-                                                        ))}
-                                                    </div>
+                                                            ))}
+                                                        </div>
+                                                        <FracSourceFootnote className="mt-4 pt-3 border-t border-slate-100" />
+                                                    </>
                                                 ) : (
                                                     <p className="text-slate-400 text-xs italic">לא הוזנו בדיקות רגישות</p>
                                                 )}
@@ -796,7 +907,10 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
                                                                          <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-xs mb-4 text-slate-600">
                                                                              <div>
                                                                                  <span className="text-[10px] font-bold text-slate-400 block mb-0.5">תכשיר נבדק</span>
-                                                                                 <span className="font-bold text-slate-800">{trial.treatmentMaterial} ({trial.dosage})</span>
+                                                                                 <span className="font-bold text-slate-800 inline-flex flex-wrap items-center gap-1.5">
+                                                                                     <span dir="auto">{trial.treatmentMaterial} ({trial.dosage})</span>
+                                                                                     <FracBadge material={trial.treatmentMaterial} size="xs" />
+                                                                                 </span>
                                                                              </div>
                                                                              <div>
                                                                                  <span className="text-[10px] font-bold text-slate-400 block mb-0.5">זן מארח</span>

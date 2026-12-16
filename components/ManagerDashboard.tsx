@@ -11,6 +11,8 @@ import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/dateFormatter';
 import { DisclaimerHomeCard } from './DisclaimerHomeCard';
 import { DISCLAIMER_LEGEND_CLARIFICATION } from '../utils/disclaimerCatalog';
+import { FracBadge } from './FracBadge';
+import { FracSourceFootnote } from './FracSourceFootnote';
 
 interface ManagerDashboardProps {
   samples: Sample[];
@@ -216,7 +218,7 @@ const ClusterLayer: React.FC<{
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, results }) => {
   const navigate = useNavigate();
   const { selectSample, deleteSample, updateSample } = useBioshield();
-  const { isSystemAdmin, canManageSample } = useAuth();
+  const { isSystemAdmin, isFieldSampler, canManageSample, canViewSampleInList } = useAuth();
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPathogen, setFilterPathogen] = useState('ALL');
@@ -461,8 +463,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
               deleteSample={deleteSample}
               isAdmin={isSystemAdmin}
               onSelectSampleDetail={(s) => {
-                selectSample(s.id);
-                navigate('/sample-list');
+                if (!isFieldSampler || canViewSampleInList(s)) {
+                  selectSample(s.id);
+                  navigate('/sample-list');
+                }
               }}
               navigate={navigate}
             />
@@ -597,7 +601,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                         selectedSample.pesticideHistory.map(ph => (
                           <div key={ph.id} className="bg-green-50/50 p-2 rounded-lg border border-green-100 flex justify-between items-center group">
                             <div>
-                              <div className="font-bold text-slate-700 text-sm">{ph.material}</div>
+                              <div className="font-bold text-slate-700 text-sm flex flex-wrap items-center gap-1.5">
+                                <span dir="auto">{ph.material}</span>
+                                <FracBadge material={ph.material} size="xs" />
+                              </div>
                               <div className="text-xs text-slate-500">
                                 {formatDate(ph.date)} • {ph.dosage}
                               </div>
@@ -652,40 +659,46 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                   <span className="text-sm font-bold text-slate-500 block mb-2">תוצאות בדיקה:</span>
                   <div className="space-y-2">
                     {results[selectedSample.id] && results[selectedSample.id].filter(t => t.published).length > 0 ? (
-                      results[selectedSample.id].filter(t => t.published).map((test, idx) => (
-                        <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-100 flex flex-col gap-2">
-                          <div className="flex justify-between items-start">
-                            <div>
-                              <span className="font-black text-slate-700 ml-2">{test.material}</span>
-                              <span className="text-xs font-bold text-slate-400">({test.dosage} PPM)</span>
-                            </div>
-                            <span className="px-3 py-0.5 rounded-full text-xs font-black"
-                              style={{
-                                backgroundColor: `${RESISTANCE_COLORS[test.category]}20`,
-                                color: RESISTANCE_COLORS[test.category],
-                                border: `1px solid ${RESISTANCE_COLORS[test.category]}30`
-                              }}>
-                              {test.category}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-2 pt-2 border-t border-slate-200/50">
-                            <span className="text-[10px] bg-white px-2 py-0.5 rounded border text-slate-500 font-medium">
-                              {formatDate(test.date || Date.now())}
-                            </span>
-                            {test.user && (
-                              <span className="text-[10px] text-slate-400 flex-1 truncate">
-                                ע״י {test.user}
+                      <>
+                        {results[selectedSample.id].filter(t => t.published).map((test, idx) => (
+                          <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-100 flex flex-col gap-2">
+                            <div className="flex justify-between items-start gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span dir="auto" className="font-black text-slate-700">{test.material}</span>
+                                  <FracBadge material={test.material} size="xs" />
+                                  <span dir="ltr" className="text-xs font-bold text-slate-400">({test.dosage} {test.unit || 'PPM'})</span>
+                                </div>
+                              </div>
+                              <span className="px-3 py-0.5 rounded-full text-xs font-black shrink-0"
+                                style={{
+                                  backgroundColor: `${RESISTANCE_COLORS[test.category]}20`,
+                                  color: RESISTANCE_COLORS[test.category],
+                                  border: `1px solid ${RESISTANCE_COLORS[test.category]}30`
+                                }}>
+                                {test.category}
                               </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-2 border-t border-slate-200/50">
+                              <span className="text-[10px] bg-white px-2 py-0.5 rounded border text-slate-500 font-medium">
+                                {formatDate(test.date || Date.now())}
+                              </span>
+                              {test.user && (
+                                <span className="text-[10px] text-slate-400 flex-1 truncate">
+                                  ע״י {test.user}
+                                </span>
+                              )}
+                            </div>
+                            {test.notes && (
+                              <p className="text-[10px] text-slate-500 italic bg-white p-1.5 rounded border border-slate-100">
+                                "{test.notes}"
+                              </p>
                             )}
                           </div>
-                          {test.notes && (
-                            <p className="text-[10px] text-slate-500 italic bg-white p-1.5 rounded border border-slate-100">
-                              "{test.notes}"
-                            </p>
-                          )}
-                        </div>
-                      ))
+                        ))}
+                        <FracSourceFootnote className="pt-2.5 border-t border-slate-100" />
+                      </>
                     ) : (
                       <span className="text-slate-400 text-sm">טרם הוזנו תוצאות</span>
                     )}
@@ -694,17 +707,19 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
 
               </div>
 
-              <button
-                onClick={() => {
-                  if (selectedSample) {
-                    selectSample(selectedSample.id);
-                    navigate('/sample-list');
-                  }
-                }}
-                className="w-full bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 font-bold py-3 px-4 rounded-xl transition-all flex items-center justify-center text-sm border border-slate-100">
-                צפייה בדו״ח מפורט
-                <ChevronLeft className="mr-2 w-4 h-4" />
-              </button>
+              {(!isFieldSampler || canViewSampleInList(selectedSample)) && (
+                <button
+                  onClick={() => {
+                    if (selectedSample) {
+                      selectSample(selectedSample.id);
+                      navigate('/sample-list');
+                    }
+                  }}
+                  className="w-full bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 font-bold py-3 px-4 rounded-xl transition-all flex items-center justify-center text-sm border border-slate-100">
+                  צפייה בדו״ח מפורט
+                  <ChevronLeft className="mr-2 w-4 h-4" />
+                </button>
+              )}
             </div>
           )}
         </div>

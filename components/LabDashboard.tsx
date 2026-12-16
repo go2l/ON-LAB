@@ -36,6 +36,8 @@ import {
 import { BarIlanMaterialSelect } from './BarIlanMaterialSelect';
 import { LabMatrixView } from './matrix/LabMatrixView';
 import { LabConcentrationNotice } from './LabConcentrationNotice';
+import { FracBadge } from './FracBadge';
+import { FracSourceFootnote } from './FracSourceFootnote';
 import { IS_LOCAL_TEST_SANDBOX } from '../utils/devTestSandbox';
 import {
   Beaker,
@@ -1507,9 +1509,12 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           isBarIlanSelectedSample ? 'md:col-span-7' : 'md:col-span-3'
                         } space-y-2`}
                       >
-                        <label className="text-xs font-bold text-slate-500 mr-1">
-                          חומר פעיל
-                        </label>
+                        <div className="flex items-center justify-between gap-2 mr-1">
+                          <label className="text-xs font-bold text-slate-500">
+                            חומר פעיל
+                          </label>
+                          <FracBadge material={newTest.material} size="xs" />
+                        </div>
                         {isBarIlanSelectedSample ? (
                           <BarIlanMaterialSelect
                             value={newTest.material || ''}
@@ -1712,12 +1717,15 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                           <div className="flex items-center gap-2.5 text-xs font-bold text-amber-900">
                             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                             {pendingDosageConflict.type === 'switch_preset' ? (
-                              <span>
-                                המינון הוגדר ידנית ({pendingDosageConflict.currentDosage} PPM). מה להחיל עבור{' '}
-                                <span dir="ltr" className="font-black">
-                                  {pendingDosageConflict.targetMaterial}
+                              <span className="inline-flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  המינון הוגדר ידנית ({pendingDosageConflict.currentDosage} PPM). מה להחיל עבור{' '}
+                                  <span dir="ltr" className="font-black">
+                                    {pendingDosageConflict.targetMaterial}
+                                  </span>
+                                  ?
                                 </span>
-                                ?
+                                <FracBadge material={pendingDosageConflict.targetMaterial} size="xs" />
                               </span>
                             ) : (
                               <span>
@@ -1800,9 +1808,12 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                                 <span className="text-[10px] font-bold text-slate-400">
                                   חומר
                                 </span>
-                                <span dir="auto" className="text-sm font-black break-words text-right">
-                                  {test.material}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span dir="auto" className="text-sm font-black break-words text-right">
+                                    {test.material}
+                                  </span>
+                                  <FracBadge material={test.material} size="xs" />
+                                </div>
                               </div>
                               <div className="flex flex-col min-w-[70px] md:min-w-[90px]">
                                 <span className="text-[10px] font-bold text-slate-400">
@@ -1900,6 +1911,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                             </div>
                           </div>
                         ))}
+                        <FracSourceFootnote className="pt-3 border-t border-slate-200/70" />
                       </div>
                     )}
                   </div>
@@ -2277,8 +2289,9 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                                       <span className="text-[10px] font-bold text-slate-400 block">
                                         תכשיר נבדק
                                       </span>
-                                      <span className="text-sm font-black text-slate-800">
-                                        {trial.treatmentMaterial} ({trial.dosage})
+                                      <span className="text-sm font-black text-slate-800 inline-flex flex-wrap items-center gap-1.5">
+                                        <span dir="auto">{trial.treatmentMaterial} ({trial.dosage})</span>
+                                        <FracBadge material={trial.treatmentMaterial} size="xs" />
                                       </span>
                                     </div>
                                     <div>

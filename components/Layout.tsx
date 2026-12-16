@@ -40,7 +40,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [currentDateTime, setCurrentDateTime] = useState<Date>(() => new Date());
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, isSystemAdmin, isLabManager, canAccessLabMonitor, assignedLab, isSampler } = useAuth();
+  const { user, isSystemAdmin, isLabManager, canAccessLabMonitor, canAccessReports, assignedLab, isSampler } = useAuth();
   const { openDisclaimerModal, isAnyDisclaimerModalOpen } = useDisclaimer();
 
   useEffect(() => {
@@ -93,7 +93,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     { name: 'רשימת הדגימות', path: '/sample-list', icon: FileText, show: !!user && isSampler },
     { name: 'מעקב מעבדה', subtitle: isLabManager && assignedLab ? formatLabDisplayName(assignedLab) : '(נדרשת הרשאה)', path: '/lab-monitor', icon: Beaker, show: !!user && canAccessLabMonitor },
     { name: 'ניהול משתמשים', path: '/users', icon: Users, show: !!user && isSystemAdmin },
-    { name: 'מפות ודוחות', path: '/reports', icon: ShieldCheck, show: !!user && isSampler },
+    { name: 'מפות ודוחות', path: '/reports', icon: ShieldCheck, show: !!user && canAccessReports },
   ];
 
   return (

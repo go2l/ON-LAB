@@ -50,6 +50,7 @@ import {
 import {
     IS_LOCAL_TEST_SANDBOX,
     getSandboxState,
+    sandboxAddSample,
     subscribeSandbox,
 } from '../utils/devTestSandbox';
 
@@ -122,8 +123,12 @@ function generateId(prefix: string): string {
     return `${prefix}-${rnd}`;
 }
 
+export function isValidGmailAddress(email: string): boolean {
+    return /^[a-zA-Z0-9._%+-]+@gmail\.com$/i.test(email.trim());
+}
+
 export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-    const { user, isSampler, isSystemAdmin, loading: authLoading } = useAuth();
+    const { user, isSampler, isFieldSampler, isSystemAdmin, loading: authLoading } = useAuth();
     const { hasAcceptedCurrentVersion } = useDisclaimer();
     const [samples, setSamples] = useState<Sample[]>([]);
     const [results, setResults] = useState<Record<string, SensitivityTest[]>>({});
@@ -356,8 +361,24 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             description: 'דגימה נוצרה בשטח'
         };
 
+        const currentUser = auth.currentUser;
+        const actorUid = currentUser?.uid || user?.uid || null;
+        const actorEmail = (currentUser?.email || user?.email || '').trim().toLowerCase() || null;
+        const effectiveCollectorEmail =
+            (newSampleData.collectorEmail && newSampleData.collectorEmail.trim()) ||
+            (isFieldSampler && actorEmail ? actorEmail : '');
+
+        const rawAdditionalEmail = (newSampleData.additionalCollectorEmail || '').trim().toLowerCase();
+        if (rawAdditionalEmail && !isValidGmailAddress(rawAdditionalEmail)) {
+            throw new Error('בשדה „דוא״ל של דוגם נוסף” ניתן להזין כתובת ג׳ימייל (@gmail.com) בלבד.');
+        }
+
         const newSample: Omit<Sample, 'id'> = {
             ...newSampleData,
+            collectorEmail: effectiveCollectorEmail,
+            additionalCollectorEmail: rawAdditionalEmail || '',
+            createdByUid: actorUid,
+            createdByEmail: actorEmail,
             internalId: newInternalId,
             status: newSampleData.status || SampleStatus.PENDING_LAB_CONFIRMATION,
             isArchived: false,
@@ -366,6 +387,11 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             results: [],
             resultsRevision: 0,
         };
+
+        if (IS_LOCAL_TEST_SANDBOX) {
+            sandboxAddSample(newSample);
+            return newInternalId;
+        }
 
         try {
             const docRef = doc(collection(db, 'samples'));
@@ -1184,6 +1210,14 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
 
             const payload: Record<string, any> = { ...data };
             delete payload.id;
+
+            if (payload.additionalCollectorEmail !== undefined) {
+                const rawAdditional = String(payload.additionalCollectorEmail || '').trim().toLowerCase();
+                if (rawAdditional && !isValidGmailAddress(rawAdditional)) {
+                    throw new Error('בשדה „דוא״ל של דוגם נוסף” ניתן להזין כתובת ג׳ימייל (@gmail.com) בלבד.');
+                }
+                payload.additionalCollectorEmail = rawAdditional;
+            }
 
             const changes: Record<string, any> = {};
             (Object.keys(payload) as Array<keyof Sample>).forEach((key) => {

@@ -30,8 +30,26 @@ interface AuthContextType {
     isLabManager: boolean;
     /** True for users allowed into the Lab Monitor route (system_admin or lab_admin) */
     canAccessLabMonitor: boolean;
-    /** True for authenticated users allowed to submit field samples and view standard lists */
+    /** True for users allowed into Reports & Maps export route (system_admin or lab_admin; blocked for field samplers) */
+    canAccessReports: boolean;
+    /** True for authenticated users allowed to submit field samples and view sample lists (sampler, lab_admin, system_admin) */
     isSampler: boolean;
+    /** True strictly when the user's role is 'sampler' (field sampler only) */
+    isFieldSampler: boolean;
+    /** Checks whether a sample belongs to (or is shared with) the currently authenticated user */
+    isOwnSample: (
+        sample?: Pick<
+            Sample,
+            'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+        > | null
+    ) => boolean;
+    /** Checks whether the current user is allowed to see a sample in SampleList */
+    canViewSampleInList: (
+        sample?: Pick<
+            Sample,
+            'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+        > | null
+    ) => boolean;
     /** Checks whether the current user is authorized to view/edit a sample in Lab Monitor */
     canManageSample: (sample?: Pick<Sample, 'lab'> | null) => boolean;
 }
@@ -48,7 +66,11 @@ const AuthContext = createContext<AuthContextType>({
     isAdmin: false,
     isLabManager: false,
     canAccessLabMonitor: false,
+    canAccessReports: false,
     isSampler: false,
+    isFieldSampler: false,
+    isOwnSample: () => false,
+    canViewSampleInList: () => false,
     canManageSample: () => false,
 });
 
@@ -233,7 +255,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const isSystemAdmin = role === 'system_admin';
     const isLabManager = role === 'lab_admin';
     const canAccessLabMonitor = isSystemAdmin || isLabManager;
+    const canAccessReports = isSystemAdmin || isLabManager;
+    const isFieldSampler = role === 'sampler';
     const isSampler = role === 'sampler' || role === 'lab_admin' || role === 'system_admin';
+
+    const userEmailLower = user?.email ? user.email.trim().toLowerCase() : '';
+    const userUid = user?.uid || '';
+
+    const isOwnSample = useCallback(
+        (
+            sample?: Pick<
+                Sample,
+                'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+            > | null
+        ): boolean => {
+            if (!sample || !user) return false;
+            if (userUid && sample.createdByUid && sample.createdByUid === userUid) {
+                return true;
+            }
+            if (
+                userEmailLower &&
+                sample.createdByEmail &&
+                sample.createdByEmail.trim().toLowerCase() === userEmailLower
+            ) {
+                return true;
+            }
+            if (
+                userEmailLower &&
+                sample.collectorEmail &&
+                sample.collectorEmail.trim().toLowerCase() === userEmailLower
+            ) {
+                return true;
+            }
+            if (
+                userEmailLower &&
+                sample.additionalCollectorEmail &&
+                sample.additionalCollectorEmail.trim().toLowerCase() === userEmailLower
+            ) {
+                return true;
+            }
+            return false;
+        },
+        [user, userUid, userEmailLower]
+    );
+
+    const canViewSampleInList = useCallback(
+        (
+            sample?: Pick<
+                Sample,
+                'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+            > | null
+        ): boolean => {
+            if (!sample || !user) return false;
+            if (isSystemAdmin || isLabManager) return true;
+            if (isFieldSampler) return isOwnSample(sample);
+            return false;
+        },
+        [user, isSystemAdmin, isLabManager, isFieldSampler, isOwnSample]
+    );
 
     const canManageSample = useCallback(
         (sample?: Pick<Sample, 'lab'> | null): boolean => {
@@ -259,7 +338,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAdmin: isSystemAdmin,
         isLabManager,
         canAccessLabMonitor,
+        canAccessReports,
         isSampler,
+        isFieldSampler,
+        isOwnSample,
+        canViewSampleInList,
         canManageSample,
     };
 

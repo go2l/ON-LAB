@@ -13,6 +13,7 @@ import {
 } from '../../utils/matrixDraftReducer';
 import { MatrixSaveOperation } from '../../utils/labPersistenceService';
 import { getShortCategoryCode } from '../../utils/matrixEngine';
+import { FracBadge } from '../FracBadge';
 
 interface MatrixReviewModalProps {
   validation: DraftValidationSummary;
@@ -218,7 +219,12 @@ export const MatrixReviewModal: React.FC<MatrixReviewModalProps> = ({
                         {item.isolateLabel}
                       </td>
                       <td className="px-3.5 py-3 font-bold text-slate-700" dir="ltr">
-                        {item.material} — {item.dosage} {item.unit}
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {item.material} — {item.dosage} {item.unit}
+                          </span>
+                          <FracBadge material={item.material} size="xs" />
+                        </span>
                       </td>
                       <td className="px-3.5 py-3 font-bold">
                         {item.operation === 'CREATE' ? (

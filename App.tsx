@@ -79,6 +79,10 @@ function AppRoutes() {
               <Route element={<ProtectedRoute requiredRole="sampler" />}>
                 <Route path="/add-sample" element={<FieldIntake onSave={addSample} />} />
                 <Route path="/sample-list" element={<SampleList samples={samples} />} />
+              </Route>
+
+              {/* Reports & Maps Route (accessible to lab_admin and system_admin; blocked for samplers) */}
+              <Route element={<ProtectedRoute requiredRole="reports" />}>
                 <Route path="/reports" element={<ReportsDashboard samples={samples} results={results} />} />
               </Route>
 

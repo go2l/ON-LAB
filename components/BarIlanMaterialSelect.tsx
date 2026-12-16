@@ -3,7 +3,10 @@ import { ChevronDown, Search, Edit3, X, Check, List } from 'lucide-react';
 import {
   BAR_ILAN_ACTIVE_INGREDIENTS,
   BAR_ILAN_DEFAULT_DOSAGES_PPM,
+  resolveBarIlanPresetMaterial,
 } from '../utils/labs';
+import { getFracCode, getFracLabelForMaterial } from '../utils/frac';
+import { FracBadge } from './FracBadge';
 
 interface BarIlanMaterialSelectProps {
   value: string;
@@ -35,9 +38,12 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
   const filteredOptions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [...BAR_ILAN_ACTIVE_INGREDIENTS];
-    return BAR_ILAN_ACTIVE_INGREDIENTS.filter((item) =>
-      item.toLowerCase().includes(q)
-    );
+    return BAR_ILAN_ACTIVE_INGREDIENTS.filter((item) => {
+      if (item.toLowerCase().includes(q)) return true;
+      const fracCode = getFracCode(item)?.toLowerCase() || '';
+      const fracLabel = getFracLabelForMaterial(item)?.toLowerCase() || '';
+      return fracCode.includes(q) || fracLabel.includes(q);
+    });
   }, [searchQuery]);
 
   useEffect(() => {
@@ -57,9 +63,10 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
         if (isOpen) {
           const q = searchQuery.trim();
           if (q) {
-            const exactMatch = BAR_ILAN_ACTIVE_INGREDIENTS.find(
-              (item) => item.toLowerCase() === q.toLowerCase()
-            );
+            const exactMatch =
+              BAR_ILAN_ACTIVE_INGREDIENTS.find(
+                (item) => item.toLowerCase() === q.toLowerCase()
+              ) || resolveBarIlanPresetMaterial(q);
             if (exactMatch) {
               onSelectPreset(exactMatch);
               setSearchQuery('');
@@ -135,10 +142,11 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
             </button>
           )}
         </div>
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-bold text-amber-700 flex items-center gap-1">
+        <div className="flex items-center justify-between px-1 gap-2 flex-wrap">
+          <span className="text-[11px] font-bold text-amber-700 flex items-center gap-1.5">
             <Edit3 className="w-3 h-3" />
-            הזנת חומר ידנית
+            <span>הזנת חומר ידנית</span>
+            <FracBadge material={value} size="xs" />
           </span>
           <button
             type="button"
@@ -177,9 +185,10 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
             const next = e.target.value;
             setSearchQuery(next);
             if (!isOpen) setIsOpen(true);
-            const exact = BAR_ILAN_ACTIVE_INGREDIENTS.find(
-              (item) => item.toLowerCase() === next.trim().toLowerCase()
-            );
+            const exact =
+              BAR_ILAN_ACTIVE_INGREDIENTS.find(
+                (item) => item.toLowerCase() === next.trim().toLowerCase()
+              ) || resolveBarIlanPresetMaterial(next.trim());
             onPendingInputChange?.(Boolean(next.trim()) && !exact);
           }}
           onKeyDown={(e) => {
@@ -257,7 +266,8 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
           <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
             {filteredOptions.length > 0 ? (
               filteredOptions.map((option) => {
-                const isSelected = value === option;
+                const isSelected =
+                  value === option || resolveBarIlanPresetMaterial(value) === option;
                 const defaultPpm = BAR_ILAN_DEFAULT_DOSAGES_PPM[option];
                 return (
                   <button
@@ -265,13 +275,16 @@ export const BarIlanMaterialSelect: React.FC<BarIlanMaterialSelectProps> = ({
                     type="button"
                     onClick={() => handleSelectOption(option)}
                     dir="ltr"
-                    className={`w-full px-4 py-2.5 text-left text-sm font-bold flex items-center justify-between gap-4 transition-colors ${
+                    className={`w-full px-4 py-2.5 text-left text-sm font-bold flex items-center justify-between gap-3 transition-colors ${
                       isSelected
                         ? 'bg-blue-50 text-blue-700'
                         : 'text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    <span className="whitespace-nowrap">{option}</span>
+                    <span className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="whitespace-nowrap">{option}</span>
+                      <FracBadge material={option} size="xs" />
+                    </span>
                     <span className="flex items-center gap-2 shrink-0">
                       <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 whitespace-nowrap">
                         {defaultPpm} PPM

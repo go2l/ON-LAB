@@ -6,6 +6,7 @@ import {
   checkOneStepRollbackEligibility,
 } from '../../utils/labPersistenceService';
 import { formatIsraelDateTime, getShortCategoryCode } from '../../utils/matrixEngine';
+import { FracBadge } from '../FracBadge';
 
 interface MatrixRollbackModalProps {
   lab: string;
@@ -210,7 +211,12 @@ export const MatrixRollbackModal: React.FC<MatrixRollbackModalProps> = ({
                           <tr key={i}>
                             <td className="px-3.5 py-2 font-black">{d.isolateLabel}</td>
                             <td className="px-3.5 py-2 font-bold" dir="ltr">
-                              {d.after.material} — {d.after.dosage} {d.after.unit || 'PPM'}
+                              <span className="inline-flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {d.after.material} — {d.after.dosage} {d.after.unit || 'PPM'}
+                                </span>
+                                <FracBadge material={d.after.material} size="xs" />
+                              </span>
                             </td>
                             <td className="px-3.5 py-2">
                               {d.operation === 'CREATE' &&

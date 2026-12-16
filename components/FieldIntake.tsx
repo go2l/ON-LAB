@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useAuth } from '../context/AuthContext';
+import { isValidGmailAddress } from '../context/BioshieldContext';
 
 // Lazy load LocationPicker to avoid SSR issues with Leaflet
 const LocationPicker = React.lazy(() =>
@@ -71,15 +73,19 @@ const getClosestRegion = (lat: number, lng: number): Region => {
 };
 
 interface FieldIntakeProps {
-  onSave: (sample: Omit<Sample, 'id' | 'status' | 'internalId' | 'history'>) => string;
+  onSave: (sample: Omit<Sample, 'id' | 'status' | 'internalId' | 'history'>) => Promise<string> | string;
 }
 
 export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
+  const { user, fullName } = useAuth();
   const [step, setStep] = useState(1);
+  const [additionalEmailError, setAdditionalEmailError] = useState<string | null>(null);
   const [formData, setFormData] = useState({
-    collectorName: '',
+    date: new Date().toISOString().split('T')[0],
+    collectorName: (fullName && fullName.trim()) || '',
     collectorPhone: '',
-    collectorEmail: '',
+    collectorEmail: (user?.email && user.email.trim()) || '',
+    additionalCollectorEmail: '',
     region: Region.ARAVA,
     crop: Crop.TOMATO,
     variety: '',
@@ -93,6 +99,14 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
     coordinates: { lat: 31.5, lng: 34.8 },
     pesticideHistory: [] as PesticideTreatment[],
   });
+
+  useEffect(() => {
+    setFormData(prev => ({
+      ...prev,
+      collectorName: prev.collectorName || (fullName && fullName.trim()) || '',
+      collectorEmail: prev.collectorEmail || (user?.email && user.email.trim()) || '',
+    }));
+  }, [fullName, user?.email]);
 
   const [customCrop, setCustomCrop] = useState('');
   const [useCustomCrop, setUseCustomCrop] = useState(false);
@@ -167,6 +181,15 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    const trimmedAdditionalEmail = formData.additionalCollectorEmail.trim();
+    if (trimmedAdditionalEmail && !isValidGmailAddress(trimmedAdditionalEmail)) {
+      setAdditionalEmailError('ניתן להזין כתובת ג׳ימייל תקינה בלבד (המסתיימת ב-@gmail.com).');
+      setStep(1);
+      return;
+    }
+    setAdditionalEmailError(null);
+
     if (step < 5) {
       nextStep();
       return;
@@ -177,16 +200,22 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
     const finalCultivation = useCustomCultivate ? customCultivate : formData.cultivationSystem;
 
     // Simulate network delay
-    setTimeout(() => {
-      const finalId = onSave({
-        ...formData,
-        crop: finalCrop as any,
-        cultivationSystem: finalCultivation as any,
-        date: new Date(formData.date).toISOString(), // Use the selected date
-      });
-      setGeneratedId(finalId);
-      setIsSubmitting(false);
-    }, 1500);
+    setTimeout(async () => {
+      try {
+        const finalId = await onSave({
+          ...formData,
+          additionalCollectorEmail: trimmedAdditionalEmail ? trimmedAdditionalEmail.toLowerCase() : '',
+          crop: finalCrop as any,
+          cultivationSystem: finalCultivation as any,
+          date: new Date(formData.date).toISOString(), // Use the selected date
+        });
+        setGeneratedId(finalId);
+      } catch (err: any) {
+        alert(err?.message || 'שגיאה בשמירת הדגימה');
+      } finally {
+        setIsSubmitting(false);
+      }
+    }, 500);
   };
 
   const nextStep = () => setStep(s => Math.min(s + 1, 5));
@@ -217,8 +246,9 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
           </button>
           <button
             onClick={() => {
-              setGeneratedId(null); setStep(1); setFormData({
+              setGeneratedId(null); setStep(1); setAdditionalEmailError(null); setFormData({
                 ...formData,
+                additionalCollectorEmail: '',
                 pesticideHistory: [],
                 notes: '',
                 variety: '',
@@ -299,7 +329,7 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
                 />
               </FormGroup>
 
-              <FormGroup label="שם מלא של הדוגם" icon={<User className="w-4 h-4 ml-2 text-blue-500" />}>
+              <FormGroup label="שם מלא של הדוגם (קרדיט הדגימה)" icon={<User className="w-4 h-4 ml-2 text-blue-500" />}>
                 <input
                   type="text"
                   required
@@ -308,6 +338,9 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
                   className="input-clean"
                   placeholder="למשל: ישראל ישראלי"
                 />
+                <p className="text-[11px] text-slate-400 font-medium leading-relaxed">
+                  השם שיופיע כשולח הדגימה. אם הטופס ממולא עבור דוגם אחר — הזן כאן את שמו כדי שיקבל את קרדיט הדגימה.
+                </p>
               </FormGroup>
 
               <FormGroup label="מספר טלפון" icon={<Phone className="w-4 h-4 ml-2 text-green-500" />}>
@@ -320,15 +353,48 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
                 />
               </FormGroup>
 
-              <FormGroup label="כתובת דוא״ל" icon={<Mail className="w-4 h-4 ml-2 text-purple-500" />}>
+              <FormGroup label="כתובת דוא״ל של הדוגם" icon={<Mail className="w-4 h-4 ml-2 text-purple-500" />}>
                 <input
                   type="email"
+                  dir="ltr"
                   value={formData.collectorEmail}
                   onChange={(e) => setFormData({ ...formData, collectorEmail: e.target.value })}
-                  className="input-clean"
+                  className="input-clean text-left"
                   placeholder="example@domain.com"
                 />
               </FormGroup>
+
+              <div className="md:col-span-2 bg-blue-50/60 border border-blue-100 rounded-2xl p-5">
+                <FormGroup
+                  label="דוא״ל של דוגם נוסף למתן גישה לדגימה (אופציונלי)"
+                  icon={<Mail className="w-4 h-4 ml-2 text-blue-600" />}
+                >
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={formData.additionalCollectorEmail}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFormData({ ...formData, additionalCollectorEmail: val });
+                      if (additionalEmailError && (!val.trim() || isValidGmailAddress(val))) {
+                        setAdditionalEmailError(null);
+                      }
+                    }}
+                    className={`input-clean text-left bg-white ${
+                      additionalEmailError ? 'border-red-400 focus:ring-red-100' : ''
+                    }`}
+                    placeholder="example@gmail.com"
+                  />
+                  {additionalEmailError && (
+                    <p className="text-xs text-red-600 font-bold mt-1">
+                      {additionalEmailError}
+                    </p>
+                  )}
+                  <p className="text-xs text-blue-800 font-semibold leading-relaxed mt-1">
+                    הערה: אפשר להוסיף רק מייל של ג׳ימייל (<span dir="ltr" className="font-mono">@gmail.com</span>). הזנת המייל תעניק למי שהוזן גם כן גישה לצפייה בדגימה זו ב״רשימת הדגימות״ (מומלץ כאשר ממלאים דגימה עבור דוגם אחר או עם דוגם שותף).
+                  </p>
+                </FormGroup>
+              </div>
             </div>
           </div>
         )}
@@ -653,6 +719,9 @@ export const FieldIntake: React.FC<FieldIntakeProps> = ({ onSave }) => {
                   <DetailRow label="דוגם" value={formData.collectorName} />
                   <DetailRow label="טלפון" value={formData.collectorPhone} />
                   <DetailRow label="דוא״ל" value={formData.collectorEmail} />
+                  {formData.additionalCollectorEmail.trim() && (
+                    <DetailRow label="דוגם נוסף (גישה)" value={formData.additionalCollectorEmail.trim().toLowerCase()} />
+                  )}
                   <DetailRow label="גידול" value={`${useCustomCrop ? customCrop : formData.crop} (${formData.variety || 'ללא זן'})`} />
                   <DetailRow label="שיטה" value={useCustomCultivate ? customCultivate : formData.cultivationSystem} />
                   <DetailRow label="פתוגן" value={formData.pathogen} />

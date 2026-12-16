@@ -26,7 +26,11 @@ import {
   getBarIlanDefaultDosage,
   isBarIlanPresetMaterial,
   isSameLab,
+  resolveBarIlanPresetMaterial,
 } from '../../utils/labs';
+import { getFracLabelForMaterial } from '../../utils/frac';
+import { FracBadge } from '../FracBadge';
+import { FracSourceFootnote } from '../FracSourceFootnote';
 import {
   MatrixColumnDef,
   MatrixIsolateRow,
@@ -328,9 +332,12 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
               </h3>
             </div>
             {col && mode === 'CELL' && (
-              <p className="text-xs font-bold text-indigo-700 mt-1" dir="ltr">
-                {col.headerLabel}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1" dir="ltr">
+                <p className="text-xs font-bold text-indigo-700">
+                  {col.headerLabel}
+                </p>
+                <FracBadge material={col.material} size="xs" />
+              </div>
             )}
           </div>
           <button
@@ -381,8 +388,9 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
                         key={ft.id}
                         className="bg-white p-2.5 rounded-xl border border-emerald-100 flex justify-between items-center"
                       >
-                        <span className="font-bold text-slate-800">
-                          {ft.treatmentMaterial} ({ft.dosage}) — יעילות {ft.efficacyRate}%
+                        <span className="font-bold text-slate-800 inline-flex flex-wrap items-center gap-1.5">
+                          <span dir="auto">{ft.treatmentMaterial} ({ft.dosage}) — יעילות {ft.efficacyRate}%</span>
+                          <FracBadge material={ft.treatmentMaterial} size="xs" />
                         </span>
                         <span className="font-black text-emerald-700">{ft.conclusion}</span>
                       </li>
@@ -580,11 +588,14 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Material */}
                     <div className="sm:col-span-2">
-                      <label className="block font-bold text-slate-600 mb-1">חומר פעיל *</label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block font-bold text-slate-600">חומר פעיל *</label>
+                        <FracBadge material={fMaterial} size="xs" />
+                      </div>
                       {isBarIlan && !fManualMat ? (
                         <div className="flex gap-2">
                           <select
-                            value={fMaterial}
+                            value={resolveBarIlanPresetMaterial(fMaterial) || fMaterial}
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__MANUAL__') {
@@ -603,11 +614,14 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
                             className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold text-left"
                           >
                             <option value="">בחר חומר פעיל...</option>
-                            {BAR_ILAN_ACTIVE_INGREDIENTS.map((m) => (
-                              <option key={m} value={m}>
-                                {m} ({getBarIlanDefaultDosage(m)} PPM)
-                              </option>
-                            ))}
+                            {BAR_ILAN_ACTIVE_INGREDIENTS.map((m) => {
+                              const fracLbl = getFracLabelForMaterial(m);
+                              return (
+                                <option key={m} value={m}>
+                                  {m}{fracLbl ? ` — ${fracLbl}` : ''} ({getBarIlanDefaultDosage(m)} PPM)
+                                </option>
+                              );
+                            })}
                             <option value="__MANUAL__">+ הזנת חומר ידנית...</option>
                           </select>
                         </div>
@@ -941,7 +955,15 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
                       label="דגימה ותבדיד"
                       value={`${row.sampleInternalId}${row.isSubIsolate ? ` / ${row.displayLabel}` : ''}`}
                     />
-                    <InfoPair label="חומר פעיל" value={selectedTest.material} ltr />
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-400 block mb-0.5">חומר פעיל</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span dir="ltr" className="text-xs font-black text-slate-800 text-right">
+                          {selectedTest.material}
+                        </span>
+                        <FracBadge material={selectedTest.material} size="xs" />
+                      </div>
+                    </div>
                     <InfoPair
                       label="ריכוז ויחידה"
                       value={`${selectedTest.dosage} ${selectedTest.unit || 'PPM'}`}
@@ -1041,6 +1063,8 @@ export const MatrixCellDrawer: React.FC<MatrixCellDrawerProps> = ({
                       </div>
                     )}
                   </div>
+
+                  <FracSourceFootnote className="pt-3 border-t border-slate-200" />
                 </div>
               )}
             </>

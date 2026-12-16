@@ -125,6 +125,13 @@ import {
 } from '../../utils/matrixDraftReducer';
 import { MatrixOrientation } from '../../utils/excelPasteParser';
 import { BarIlanMaterialSelect } from '../BarIlanMaterialSelect';
+import { FracBadge } from '../FracBadge';
+import { FracSourceFootnote } from '../FracSourceFootnote';
+import {
+  enforceExcelTextOnFracColumns,
+  getFracCode,
+  getFracLabelForMaterial,
+} from '../../utils/frac';
 import { MatrixCellDrawer } from './MatrixCellDrawer';
 import { MatrixPasteModal } from './MatrixPasteModal';
 import { MatrixReviewModal } from './MatrixReviewModal';
@@ -1285,9 +1292,10 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
       ]);
       return [headerRow, ...bodyRows];
     } else {
-      const headerRow = ['חומר פעיל וריכוז', ...visibleRows.map((r) => r.displayLabel)];
+      const headerRow = ['חומר פעיל וריכוז', 'FRAC Group', ...visibleRows.map((r) => r.displayLabel)];
       const bodyRows = visibleColumns.map((c) => [
         c.headerLabel,
+        getFracCode(c.material) ?? '',
         ...visibleRows.map((r) => getCellExportStr(r, c)),
       ]);
       return [headerRow, ...bodyRows];
@@ -1305,6 +1313,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     if (!activeLab) return;
     const aoa = buildExportAoA();
     const ws = XLSX.utils.aoa_to_sheet(aoa);
+    enforceExcelTextOnFracColumns(ws);
     if (!ws['!views']) ws['!views'] = [];
     ws['!views'].push({ rightToLeft: true });
     const wb = XLSX.utils.book_new();
@@ -2094,10 +2103,13 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="absolute z-30 top-full mt-1 right-0 w-64 bg-white border-2 border-blue-500 rounded-2xl shadow-xl p-3 text-right space-y-2.5"
           >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-              <span className="text-[11px] font-black text-slate-700 truncate">
-                {row.displayLabel} · {col.material} ({col.dosage} {col.unit})
-              </span>
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-black text-slate-700 truncate">
+                  {row.displayLabel} · {col.material} ({col.dosage} {col.unit})
+                </span>
+                <FracBadge material={col.material} size="xs" />
+              </div>
               <button
                 type="button"
                 onClick={() => setInlineEditTarget(null)}
@@ -2921,11 +2933,14 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                   className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold"
                 >
                   <option value="">-- בחר חומר וריכוז --</option>
-                  {allColumns.map((c) => (
-                    <option key={c.colKey} value={c.colKey}>
-                      {c.headerLabel}
-                    </option>
-                  ))}
+                  {allColumns.map((c) => {
+                    const fracLbl = getFracLabelForMaterial(c.material);
+                    return (
+                      <option key={c.colKey} value={c.colKey}>
+                        {c.headerLabel}{fracLbl ? ` (${fracLbl})` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}
@@ -2983,13 +2998,18 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                             : [...p.materials, mat],
                         }))
                       }
-                      className={`px-2.5 py-0.5 rounded-full font-bold border ${
+                      className={`px-2.5 py-0.5 rounded-full font-bold border inline-flex items-center gap-1.5 ${
                         active
                           ? 'bg-indigo-600 text-white border-indigo-600'
                           : 'bg-white text-slate-700 border-slate-300'
                       }`}
                     >
-                      {mat}
+                      <span dir="ltr">{mat}</span>
+                      <FracBadge
+                        material={mat}
+                        size="xs"
+                        variant={active ? 'inverted' : 'default'}
+                      />
                     </button>
                   );
                 })}
@@ -3208,10 +3228,11 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                       </button>
                     )}
                     <div
-                      className="text-xs font-black text-slate-800 whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-black text-slate-800 whitespace-nowrap"
                       dir="ltr"
                     >
-                      {col.material}
+                      <span>{col.material}</span>
+                      <FracBadge material={col.material} size="xs" />
                     </div>
                     <div
                       className="text-[11px] font-bold text-blue-700 mt-0.5 whitespace-nowrap"
@@ -3323,10 +3344,11 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                     className="sticky right-0 z-10 bg-slate-50 group-hover:bg-slate-100 border-b border-l-2 border-slate-300 px-3.5 py-2.5 text-right"
                   >
                     <div
-                      className="text-xs font-black text-slate-800 whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-black text-slate-800 whitespace-nowrap"
                       dir="ltr"
                     >
-                      {col.material}
+                      <span>{col.material}</span>
+                      <FracBadge material={col.material} size="xs" />
                     </div>
                     <div
                       className="text-[11px] font-bold text-blue-700 whitespace-nowrap"
@@ -3369,6 +3391,9 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
           </table>
         )}
       </div>
+
+      {/* Official FRAC Source Attribution Footnote (Section 9) */}
+      <FracSourceFootnote className="px-2" />
 
       {/* FIXED BOTTOM SUMMARY & DRAFT CONTROLS BAR (Section 12, 15, 24) */}
       <div
@@ -3629,9 +3654,12 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             {isBarIlanLab ? (
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    חומר פעיל (רשימת בר אילן או הזנת חומר ידנית)
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-bold text-slate-700">
+                      חומר פעיל (רשימת בר אילן או הזנת חומר ידנית)
+                    </label>
+                    <FracBadge material={newColMaterial} size="xs" />
+                  </div>
                   <BarIlanMaterialSelect
                     value={newColMaterial}
                     isManualMode={newColIsManualMat}
@@ -3758,9 +3786,12 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
               </div>
             ) : (
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  שם חומר פעיל
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-slate-700">
+                    שם חומר פעיל
+                  </label>
+                  <FracBadge material={newColMaterial} size="xs" />
+                </div>
                 <input
                   type="text"
                   required
@@ -3947,7 +3978,10 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
                           )
                         }
                       />
-                      <span dir="ltr">{c.headerLabel}</span>
+                      <span dir="ltr" className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>{c.headerLabel}</span>
+                        <FracBadge material={c.material} size="xs" />
+                      </span>
                     </label>
                   );
                 })}

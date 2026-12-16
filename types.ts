@@ -119,6 +119,9 @@ export interface Sample {
   collectorName: string;
   collectorPhone: string;
   collectorEmail: string;
+  additionalCollectorEmail?: string | null;
+  createdByUid?: string | null;
+  createdByEmail?: string | null;
   date: string; // ISO string
   region: Region;
   crop: string; // Changed from enum to string for flexibility

@@ -13,6 +13,7 @@ import {
   isSameLab,
   stripInvisibleBidiMarks,
 } from './labs';
+import { getCanonicalMaterialMatchKey } from './frac';
 
 export type MatrixRepeatDisplayMode = 'BY_ROUND' | 'LATEST' | 'ALL_TESTS';
 export type MatrixMissingFilterMode =
@@ -161,7 +162,9 @@ export function makeMatrixColumnKey(
   dosage: string,
   unit?: string | null
 ): string {
-  const cleanMat = stripInvisibleBidiMarks(material).replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleanMat =
+    getCanonicalMaterialMatchKey(material) ||
+    stripInvisibleBidiMarks(material).replace(/\s+/g, ' ').trim().toLowerCase();
   const cleanDos = normalizeDosageString(dosage).toLowerCase();
   const cleanUnit = normalizeUnit(unit);
   return `${cleanMat}||${cleanDos}||${cleanUnit}`;
