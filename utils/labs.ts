@@ -3,18 +3,6 @@ import { LabDocKey } from '../types';
 export const LAB_BAR_ILAN = 'בר אילן - יריב בן נעים' as const;
 export const LAB_EDEN = 'תחנת עדן - נדב ניצן' as const;
 
-/**
- * Rollout exposure flag for „מטריצת תוצאות מעבדה”.
- * Currently restricted strictly to `ohad126@gmail.com` per explicit deployment directive.
- */
-export const MATRIX_ROLLOUT_ALLOWED_EMAILS = ['ohad126@gmail.com'] as const;
-
-export function isUserExposedToLabMatrix(email?: string | null): boolean {
-  if (!email || typeof email !== 'string') return false;
-  const clean = email.trim().toLowerCase();
-  return (MATRIX_ROLLOUT_ALLOWED_EMAILS as readonly string[]).includes(clean);
-}
-
 export function getLabDocKey(lab?: string | null): LabDocKey | null {
   const norm = normalizeLabName(lab);
   if (norm === LAB_BAR_ILAN) return 'bar_ilan';

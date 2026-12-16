@@ -24,7 +24,7 @@ const SkeletonLoader: React.FC = () => (
 );
 
 export const GuidelinesPage: React.FC<GuidelinesPageProps> = ({ onBack }) => {
-  const { user } = useAuth();
+  const { user, isSystemAdmin } = useAuth();
   const [publishedDoc, setPublishedDoc] = useState<GuidelinesDocument | null>(null);
   const [draftDoc, setDraftDoc] = useState<GuidelinesDocument | null>(null);
   
@@ -36,7 +36,7 @@ export const GuidelinesPage: React.FC<GuidelinesPageProps> = ({ onBack }) => {
 
   // Normalize user email
   const userEmail = user?.email?.trim().toLowerCase() || '';
-  const isOhad = userEmail === 'ohad126@gmail.com';
+  const canEditGuidelines = Boolean(user && isSystemAdmin);
 
   useEffect(() => {
     loadPublishedGuidelines();
@@ -92,12 +92,12 @@ export const GuidelinesPage: React.FC<GuidelinesPageProps> = ({ onBack }) => {
   return (
     <div className="min-h-screen bg-slate-50 font-sans" dir="rtl">
       
-      {/* Editor Banner for ohad126@gmail.com */}
-      {isOhad && !loading && (
+      {/* Editor Banner for System Administrators */}
+      {canEditGuidelines && !loading && (
         <div className="bg-blue-600 text-white px-6 py-3 flex flex-col sm:flex-row justify-between items-center gap-3 z-40 select-none print:hidden shadow-md">
           <div className="flex items-center gap-2">
             <span className="bg-white/20 text-white font-black text-xs px-2.5 py-0.5 rounded-full">ממשק ניהול</span>
-            <span className="text-xs font-bold">מחובר כ-ohad126@gmail.com. באפשרותך לערוך ולעצב את דף ההנחיות.</span>
+            <span className="text-xs font-bold">מחובר כמנהל מערכת. באפשרותך לערוך ולעצב את דף ההנחיות.</span>
           </div>
           <button
             onClick={handleStartEditing}

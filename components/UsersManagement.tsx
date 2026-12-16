@@ -38,6 +38,8 @@ export type ManagedRole = 'sampler' | 'lab_admin' | 'system_admin';
 export interface WhitelistedUser {
     email: string; // Document ID (lowercase)
     role: ManagedRole;
+    isOwner?: boolean;
+    canAccessMatrix?: boolean;
     assignedLab?: LabIdentifier | null;
     rawAssignedLab?: string | null;
     fullName?: string;
@@ -48,10 +50,9 @@ export interface WhitelistedUser {
     updatedAt?: string;
 }
 
-const OWNER_EMAIL = 'ohad126@gmail.com';
-
 export const UsersManagement: React.FC = () => {
-    const { isSystemAdmin } = useAuth();
+    const { user, isSystemAdmin } = useAuth();
+    const currentUserEmail = user?.email?.trim().toLowerCase() || '';
     const navigate = useNavigate();
 
     const [users, setUsers] = useState<WhitelistedUser[]>([]);
@@ -84,8 +85,8 @@ export const UsersManagement: React.FC = () => {
     const [editPhone, setEditPhone] = useState('');
     const [isSavingEdit, setIsSavingEdit] = useState(false);
 
-    const getEffectiveRole = (u: Pick<WhitelistedUser, 'email' | 'role'>): ManagedRole => {
-        if (u.email.toLowerCase() === OWNER_EMAIL) return 'system_admin';
+    const getEffectiveRole = (u: Pick<WhitelistedUser, 'role' | 'isOwner'>): ManagedRole => {
+        if (u.isOwner) return 'system_admin';
         return u.role;
     };
 
@@ -98,12 +99,14 @@ export const UsersManagement: React.FC = () => {
                 const s = getSandboxState();
                 const userList: WhitelistedUser[] = Object.values(s.whitelist).map((data) => {
                     const emailId = data.email.toLowerCase();
-                    const effectiveRole: ManagedRole =
-                        emailId === OWNER_EMAIL ? 'system_admin' : data.role;
+                    const isProtectedOwner = Boolean(data.isOwner);
+                    const effectiveRole: ManagedRole = isProtectedOwner ? 'system_admin' : data.role;
                     const normalizedLab = normalizeLabName(data.assignedLab);
                     return {
                         email: emailId,
                         role: effectiveRole,
+                        isOwner: isProtectedOwner,
+                        canAccessMatrix: Boolean(data.canAccessMatrix),
                         assignedLab: effectiveRole === 'lab_admin' ? normalizedLab : null,
                         rawAssignedLab: data.assignedLab || null,
                         fullName: data.fullName || '',
@@ -126,14 +129,16 @@ export const UsersManagement: React.FC = () => {
             const userList: WhitelistedUser[] = [];
             querySnapshot.forEach((docSnap) => {
                 const data = docSnap.data();
-                const emailId = docSnap.id.toLowerCase();
+                const isProtectedOwner = data.isOwner === true;
                 const rawRole = (data.role as ManagedRole) || 'sampler';
-                const effectiveRole: ManagedRole = emailId === OWNER_EMAIL ? 'system_admin' : rawRole;
+                const effectiveRole: ManagedRole = isProtectedOwner ? 'system_admin' : rawRole;
                 const normalizedLab = normalizeLabName(data.assignedLab);
 
                 userList.push({
                     email: docSnap.id,
                     role: effectiveRole,
+                    isOwner: isProtectedOwner,
+                    canAccessMatrix: data.canAccessMatrix === true,
                     assignedLab: effectiveRole === 'lab_admin' ? normalizedLab : null,
                     rawAssignedLab: data.assignedLab || null,
                     fullName: data.fullName || '',
@@ -187,11 +192,16 @@ export const UsersManagement: React.FC = () => {
             return;
         }
 
-        setIsSubmitting(true);
         const emailKey = newEmail.trim().toLowerCase();
+        if (users.some(u => u.email.toLowerCase() === emailKey)) {
+            setError('משתמש זה כבר קיים ברשימת המשתמשים. לעדכון הרשאות או פרטים יש להשתמש בכפתור העריכה.');
+            return;
+        }
+
+        setIsSubmitting(true);
 
         try {
-            const finalRole: ManagedRole = emailKey === OWNER_EMAIL ? 'system_admin' : newRole;
+            const finalRole: ManagedRole = newRole;
             const userData: Record<string, any> = {
                 role: finalRole,
                 assignedLab: finalRole === 'lab_admin' ? normalizedLab : null,
@@ -256,7 +266,7 @@ export const UsersManagement: React.FC = () => {
         if (!editingUser) return;
         setEditError('');
 
-        const isOwnerAccount = editingUser.email.toLowerCase() === OWNER_EMAIL;
+        const isOwnerAccount = Boolean(editingUser.isOwner);
         const finalRole: ManagedRole = isOwnerAccount ? 'system_admin' : editRole;
         const normalizedLab = finalRole === 'lab_admin' ? normalizeLabName(editAssignedLab) : null;
 
@@ -326,7 +336,7 @@ export const UsersManagement: React.FC = () => {
     };
 
     const handleDeleteUser = async (targetUser: WhitelistedUser) => {
-        if (targetUser.email.toLowerCase() === OWNER_EMAIL) return;
+        if (targetUser.isOwner || targetUser.email.toLowerCase() === currentUserEmail) return;
         if (
             !window.confirm(
                 `האם אתה בטוח שברצונך להסיר את הגישה למשתמש ${targetUser.email}?\nנתונים והיסטוריה שהמשתמש הזין בעבר יישמרו במלואם.`
@@ -730,7 +740,7 @@ export const UsersManagement: React.FC = () => {
                                                 <div>
                                                     <div className="font-bold text-slate-800 flex items-center gap-1.5">
                                                         <span>{u.fullName || u.email.split('@')[0]}</span>
-                                                        {u.email.toLowerCase() === OWNER_EMAIL && (
+                                                        {u.isOwner && (
                                                             <span className="text-[10px] bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded-full font-bold border border-yellow-200">
                                                                 בעלים
                                                             </span>
@@ -799,7 +809,7 @@ export const UsersManagement: React.FC = () => {
                                                     <Edit2 className="w-4 h-4" />
                                                 </button>
 
-                                                {u.email.toLowerCase() !== OWNER_EMAIL && (
+                                                {!u.isOwner && u.email.toLowerCase() !== currentUserEmail && (
                                                     <button
                                                         onClick={() => handleDeleteUser(u)}
                                                         className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-all"
@@ -885,7 +895,7 @@ export const UsersManagement: React.FC = () => {
                                     תפקיד במערכת <span className="text-red-500">*</span>
                                 </label>
                                 <select
-                                    disabled={editingUser.email.toLowerCase() === OWNER_EMAIL}
+                                    disabled={Boolean(editingUser.isOwner)}
                                     value={editRole}
                                     onChange={(e) => {
                                         const nextRole = e.target.value as ManagedRole;
@@ -901,7 +911,7 @@ export const UsersManagement: React.FC = () => {
                                     <option value="lab_admin">מנהל מעבדה</option>
                                     <option value="system_admin">מנהל מערכת</option>
                                 </select>
-                                {editingUser.email.toLowerCase() === OWNER_EMAIL && (
+                                {editingUser.isOwner && (
                                     <p className="text-[11px] text-slate-400 mt-1">חשבון הבעלים מוגדר תמיד כמנהל מערכת.</p>
                                 )}
                             </div>

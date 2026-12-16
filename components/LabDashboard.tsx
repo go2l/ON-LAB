@@ -25,7 +25,6 @@ import {
   isBarIlanPresetMaterial,
   isKnownLab,
   isSameLab,
-  isUserExposedToLabMatrix,
   normalizeLabName
 } from '../utils/labs';
 import { getActiveSensitivityTests } from '../utils/matrixEngine';
@@ -92,6 +91,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
     isSystemAdmin,
     isLabManager,
     canAccessLabMonitor,
+    canAccessLabMatrix,
     assignedLab,
     canManageSample
   } = useAuth();
@@ -159,7 +159,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   }, [isSystemAdmin, isLabManager, assignedLab, labScopedSamples, scopedLoading, samples]);
 
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
-  const canViewMatrix = useMemo(() => isUserExposedToLabMatrix(user?.email), [user?.email]);
+  const canViewMatrix = canAccessLabMatrix;
   const [workspaceTab, setWorkspaceTab] = useState<'manual' | 'matrix'>(() =>
     searchParams.get('tab') === 'matrix' ? 'matrix' : 'manual'
   );
@@ -1005,7 +1005,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
           </div>
         </div>
 
-        {/* Workspace Mode Switcher (exposed strictly to ohad126@gmail.com) + Summary Counters */}
+        {/* Workspace Mode Switcher (controlled via server whitelist canAccessMatrix flag) + Summary Counters */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
           {canViewMatrix && (
             <div className="inline-flex p-1 bg-slate-100 rounded-2xl border border-slate-200">

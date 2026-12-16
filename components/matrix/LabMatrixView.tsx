@@ -59,7 +59,6 @@ import {
   isBarIlanPresetMaterial,
   isKnownLab,
   isSameLab,
-  isUserExposedToLabMatrix,
   normalizeLabName,
   stripInvisibleBidiMarks,
 } from '../../utils/labs';
@@ -177,13 +176,11 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     isLabManager,
     assignedLab,
     canAccessLabMonitor,
+    canAccessLabMatrix,
   } = useAuth();
   const { activeDisclaimer } = useDisclaimer();
 
-  const isExposedToMatrix = useMemo(
-    () => isUserExposedToLabMatrix(user?.email),
-    [user?.email]
-  );
+  const isExposedToMatrix = canAccessLabMatrix;
 
   const actorDisplayName = (fullName && fullName.trim()) || user?.email || 'חוקר מעבדה';
 

@@ -233,9 +233,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
     date: new Date().toISOString().split('T')[0]
   });
 
-  // Exclude archived samples from system counts and public map
+  // Exclude archived and destroyed samples from system counts and public map
   const nonArchivedSamples = useMemo(
-    () => samples.filter(s => !s.isArchived),
+    () => samples.filter(s => !s.isArchived && s.labStatus !== 'נהרסה'),
     [samples]
   );
 
@@ -673,9 +673,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                             <span className="text-[10px] bg-white px-2 py-0.5 rounded border text-slate-500 font-medium">
                               {formatDate(test.date || Date.now())}
                             </span>
-                            <span className="text-[10px] text-slate-400 flex-1 truncate">
-                              ע״י {test.user || 'לא ידוע'}
-                            </span>
+                            {test.user && (
+                              <span className="text-[10px] text-slate-400 flex-1 truncate">
+                                ע״י {test.user}
+                              </span>
+                            )}
                           </div>
                           {test.notes && (
                             <p className="text-[10px] text-slate-500 italic bg-white p-1.5 rounded border border-slate-100">

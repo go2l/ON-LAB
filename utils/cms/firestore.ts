@@ -23,14 +23,15 @@ export async function getGuidelines(documentId: 'draft' | 'published'): Promise<
   const docSnap = await getDoc(docRef);
   
   if (!docSnap.exists()) {
-    // If published doc doesn't exist, we fall back to draft first.
-    // If draft also doesn't exist, return default.
-    if (documentId === 'published') {
+    // When loading 'draft' for the admin editor and no draft exists yet, initialize from 'published' if available
+    if (documentId === 'draft') {
       try {
-        const draftDoc = await getGuidelines('draft');
-        return draftDoc;
-      } catch (e) {
-        return createDefaultDocument();
+        const pubSnap = await getDoc(doc(db, 'guidelines', 'published'));
+        if (pubSnap.exists()) {
+          return migrateSchema(pubSnap.data());
+        }
+      } catch {
+        // fall through to default document
       }
     }
     return createDefaultDocument();

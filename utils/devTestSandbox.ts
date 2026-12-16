@@ -37,6 +37,8 @@ export interface SandboxAuthUser {
 export interface SandboxWhitelistRecord {
   email: string;
   role: 'sampler' | 'lab_admin' | 'system_admin';
+  isOwner?: boolean;
+  canAccessMatrix?: boolean;
   assignedLab?: string | null;
   fullName?: string;
   occupation?: string;
@@ -80,10 +82,12 @@ function createInitialSandboxState(): SandboxState {
       ...BUILTIN_DISCLAIMER_VERSIONS,
     },
     whitelist: {
-      'ohad126@gmail.com': {
-        email: 'ohad126@gmail.com',
+      'admin.sandbox@example.org': {
+        email: 'admin.sandbox@example.org',
         role: 'system_admin',
-        fullName: 'אוהד נוריאל',
+        isOwner: true,
+        canAccessMatrix: true,
+        fullName: 'מנהל מערכת (בדיקות)',
         occupation: 'מנהל מערכת ראשי',
         company: 'ON-LAB-IL',
         phone: '050-0000001',
@@ -129,9 +133,9 @@ function createInitialSandboxState(): SandboxState {
       },
     },
     users: {
-      'uid-ohad-admin': {
-        uid: 'uid-ohad-admin',
-        email: 'ohad126@gmail.com',
+      'uid-sandbox-admin': {
+        uid: 'uid-sandbox-admin',
+        email: 'admin.sandbox@example.org',
         role: 'system_admin',
       },
       'uid-yariv-lab': {
@@ -158,21 +162,21 @@ function createInitialSandboxState(): SandboxState {
       },
     },
     acceptances: {
-      'uid-ohad-admin_0.9': {
-        acceptanceId: 'uid-ohad-admin_0.9',
-        userId: 'uid-ohad-admin',
-        userEmail: 'ohad126@gmail.com',
-        userName: 'אוהד נוריאל',
+      'uid-sandbox-admin_0.9': {
+        acceptanceId: 'uid-sandbox-admin_0.9',
+        userId: 'uid-sandbox-admin',
+        userEmail: 'admin.sandbox@example.org',
+        userName: 'מנהל מערכת (בדיקות)',
         disclaimerVersion: '0.9',
         acceptedAt: '2026-07-01T06:30:00.000Z',
         accepted: true,
         acceptanceSource: 'registered_user',
       },
-      'uid-ohad-admin_1.0': {
-        acceptanceId: 'uid-ohad-admin_1.0',
-        userId: 'uid-ohad-admin',
-        userEmail: 'ohad126@gmail.com',
-        userName: 'אוהד נוריאל',
+      'uid-sandbox-admin_1.0': {
+        acceptanceId: 'uid-sandbox-admin_1.0',
+        userId: 'uid-sandbox-admin',
+        userEmail: 'admin.sandbox@example.org',
+        userName: 'מנהל מערכת (בדיקות)',
         disclaimerVersion: '1.0',
         acceptedAt: '2026-12-16T07:00:00.000Z',
         accepted: true,
@@ -304,17 +308,17 @@ function createInitialSandboxState(): SandboxState {
     ],
     logs: [
       {
-        id: 'disclaimer_accept_uid-ohad-admin_1.0',
+        id: 'disclaimer_accept_uid-sandbox-admin_1.0',
         timestamp: '2026-12-16T07:00:00.000Z',
-        userId: 'uid-ohad-admin',
-        userName: 'אוהד נוריאל',
+        userId: 'uid-sandbox-admin',
+        userName: 'מנהל מערכת (בדיקות)',
         action: 'DISCLAIMER_ACCEPTED',
         details: {
-          eventId: 'disclaimer_accept_uid-ohad-admin_1.0',
-          acceptanceId: 'uid-ohad-admin_1.0',
-          userId: 'uid-ohad-admin',
-          userEmail: 'ohad126@gmail.com',
-          userName: 'אוהד נוריאל',
+          eventId: 'disclaimer_accept_uid-sandbox-admin_1.0',
+          acceptanceId: 'uid-sandbox-admin_1.0',
+          userId: 'uid-sandbox-admin',
+          userEmail: 'admin.sandbox@example.org',
+          userName: 'מנהל מערכת (בדיקות)',
           disclaimerVersion: '1.0',
           source: 'registered_user_modal',
           executionStatus: 'SUCCESS',

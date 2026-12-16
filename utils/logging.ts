@@ -1,4 +1,4 @@
-import { addDoc, collection } from 'firebase/firestore';
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { db, auth } from '../firebaseConfig';
 import { onAuthStateChanged } from 'firebase/auth';
 import { IS_LOCAL_TEST_SANDBOX, getSandboxState } from './devTestSandbox';
@@ -8,6 +8,7 @@ export interface LogEntry {
     eventId?: string;
     timestamp: string;
     serverTimestamp?: any;
+    actorUid?: string;
     userId: string;
     userEmail?: string;
     userName?: string;
@@ -61,8 +62,11 @@ export const logActivity = async (
 
         const entry: Omit<LogEntry, 'id'> = {
             timestamp: new Date().toISOString(),
+            serverTimestamp: serverTimestamp(),
+            actorUid: user.uid,
             userId: user.email || user.uid,
-            userName: user.displayName || 'Unknown',
+            userEmail: user.email ? user.email.toLowerCase() : '',
+            userName: user.displayName || user.email || 'Unknown',
             action,
             details,
             userAgent: navigator.userAgent

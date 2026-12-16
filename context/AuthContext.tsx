@@ -18,6 +18,10 @@ interface AuthContextType {
     assignedLab: LabIdentifier | null;
     fullName: string | null;
     loading: boolean;
+    /** True when the server whitelist record marks this account as a protected system owner */
+    isOwner: boolean;
+    /** True when the server whitelist record grants access to the Lab Results Matrix */
+    canAccessLabMatrix: boolean;
     /** True ONLY for system administrators (all labs + user management) */
     isSystemAdmin: boolean;
     /** Alias kept strictly equal to isSystemAdmin so lab managers never inherit system-wide admin actions */
@@ -38,6 +42,8 @@ const AuthContext = createContext<AuthContextType>({
     assignedLab: null,
     fullName: null,
     loading: true,
+    isOwner: false,
+    canAccessLabMatrix: false,
     isSystemAdmin: false,
     isAdmin: false,
     isLabManager: false,
@@ -53,6 +59,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [role, setRole] = useState<UserRole>(null);
     const [assignedLab, setAssignedLab] = useState<LabIdentifier | null>(null);
     const [fullName, setFullName] = useState<string | null>(null);
+    const [isOwner, setIsOwner] = useState<boolean>(false);
+    const [canAccessLabMatrix, setCanAccessLabMatrix] = useState<boolean>(false);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
@@ -65,27 +73,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     setRole(null);
                     setAssignedLab(null);
                     setFullName(null);
+                    setIsOwner(false);
+                    setCanAccessLabMatrix(false);
                     setLoading(false);
                     return;
                 }
                 const emailKey = cu.email.trim().toLowerCase();
-                const isOwner = emailKey === 'ohad126@gmail.com';
                 const wl = s.whitelist[emailKey];
-                if (!wl && !isOwner) {
+                if (!wl) {
                     setUser(null);
                     setRole(null);
                     setAssignedLab(null);
                     setFullName(null);
+                    setIsOwner(false);
+                    setCanAccessLabMatrix(false);
                     setLoading(false);
                     return;
                 }
-                const effectiveRole: UserRole = isOwner ? 'system_admin' : (wl?.role || 'sampler');
+                const effectiveRole: UserRole = wl.role || 'sampler';
                 const effectiveLab: LabIdentifier | null =
-                    effectiveRole === 'lab_admin' ? normalizeLabName(wl?.assignedLab) : null;
+                    effectiveRole === 'lab_admin' ? normalizeLabName(wl.assignedLab) : null;
                 setUser(cu as unknown as User);
                 setRole(effectiveRole);
                 setAssignedLab(effectiveLab);
-                setFullName(wl?.fullName || cu.displayName || null);
+                setFullName(wl.fullName || cu.displayName || null);
+                setIsOwner(Boolean(wl.isOwner));
+                setCanAccessLabMatrix(Boolean(wl.canAccessMatrix));
                 setLoading(false);
             };
             syncFromSandbox();
@@ -109,6 +122,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 setRole(null);
                 setAssignedLab(null);
                 setFullName(null);
+                setIsOwner(false);
+                setCanAccessLabMatrix(false);
                 setLoading(false);
                 return;
             }
@@ -119,18 +134,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 setRole(null);
                 setAssignedLab(null);
                 setFullName(null);
+                setIsOwner(false);
+                setCanAccessLabMatrix(false);
                 setLoading(false);
                 return;
             }
 
             const emailKey = currentUser.email.trim().toLowerCase();
-            const isOwner = emailKey === 'ohad126@gmail.com';
             let isFirstSnapshot = true;
 
             whitelistUnsubscribe = onSnapshot(
                 doc(db, 'whitelist', emailKey),
                 async (whitelistSnap) => {
-                    if (!whitelistSnap.exists() && !isOwner) {
+                    if (!whitelistSnap.exists()) {
                         if (isFirstSnapshot) {
                             console.warn('User not in whitelist:', emailKey);
                             alert(`הגישה נדחתה: הכתובת ${emailKey} אינה מורשית במערכת. יש לפנות למנהל המערכת.`);
@@ -141,6 +157,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         setRole(null);
                         setAssignedLab(null);
                         setFullName(null);
+                        setIsOwner(false);
+                        setCanAccessLabMatrix(false);
                         setLoading(false);
                         isFirstSnapshot = false;
                         return;
@@ -148,9 +166,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
                     setUser(currentUser);
 
-                    const whitelistData = whitelistSnap.exists() ? whitelistSnap.data() : {};
-                    const rawRole = (whitelistData.role as UserRole) || 'sampler';
-                    const effectiveRole: UserRole = isOwner ? 'system_admin' : rawRole;
+                    const whitelistData = whitelistSnap.data();
+                    const effectiveRole: UserRole = (whitelistData.role as UserRole) || 'sampler';
                     const effectiveLab: LabIdentifier | null =
                         effectiveRole === 'lab_admin'
                             ? normalizeLabName(whitelistData.assignedLab)
@@ -159,31 +176,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     setRole(effectiveRole);
                     setAssignedLab(effectiveLab);
                     setFullName(whitelistData.fullName || null);
+                    setIsOwner(whitelistData.isOwner === true);
+                    setCanAccessLabMatrix(whitelistData.canAccessMatrix === true);
 
                     // Sync user metadata profile on initial login or change (non-blocking)
-                    if (whitelistSnap.exists()) {
-                        try {
-                            const userDocRef = doc(db, 'users', currentUser.uid);
-                            const userDoc = await getDoc(userDocRef);
-                            const storedRole = userDoc.exists() ? userDoc.data().role : undefined;
-                            const storedLab = userDoc.exists() ? (userDoc.data().assignedLab ?? null) : undefined;
-                            const whitelistLab = whitelistData.assignedLab ?? null;
+                    try {
+                        const userDocRef = doc(db, 'users', currentUser.uid);
+                        const userDoc = await getDoc(userDocRef);
+                        const storedRole = userDoc.exists() ? userDoc.data().role : undefined;
+                        const storedLab = userDoc.exists() ? (userDoc.data().assignedLab ?? null) : undefined;
+                        const whitelistLab = whitelistData.assignedLab ?? null;
 
-                            if (!userDoc.exists() || storedRole !== rawRole || storedLab !== whitelistLab) {
-                                await setDoc(
-                                    userDocRef,
-                                    {
-                                        email: currentUser.email,
-                                        role: rawRole,
-                                        assignedLab: whitelistLab,
-                                        lastLogin: new Date().toISOString(),
-                                    },
-                                    { merge: true }
-                                );
-                            }
-                        } catch (syncErr) {
-                            console.warn('Non-fatal user profile sync warning:', syncErr);
+                        if (!userDoc.exists() || storedRole !== effectiveRole || storedLab !== whitelistLab) {
+                            await setDoc(
+                                userDocRef,
+                                {
+                                    email: currentUser.email,
+                                    role: effectiveRole,
+                                    assignedLab: whitelistLab,
+                                    lastLogin: new Date().toISOString(),
+                                },
+                                { merge: true }
+                            );
                         }
+                    } catch (syncErr) {
+                        console.warn('Non-fatal user profile sync warning:', syncErr);
                     }
 
                     setLoading(false);
@@ -199,6 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     setRole(null);
                     setAssignedLab(null);
                     setFullName(null);
+                    setIsOwner(false);
+                    setCanAccessLabMatrix(false);
                     setLoading(false);
                     isFirstSnapshot = false;
                 }
@@ -234,6 +253,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         assignedLab,
         fullName,
         loading,
+        isOwner,
+        canAccessLabMatrix,
         isSystemAdmin,
         isAdmin: isSystemAdmin,
         isLabManager,

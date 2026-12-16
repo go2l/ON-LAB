@@ -1,10 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 import {
     collection,
     onSnapshot,
-    addDoc,
     updateDoc,
-    deleteDoc,
     doc,
     getDoc,
     getDocFromServer,
@@ -12,6 +10,7 @@ import {
     orderBy,
     runTransaction,
     serverTimestamp,
+    writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
 import {
@@ -38,14 +37,21 @@ import {
 } from '../utils/labLockService';
 import { recordStandaloneLabAuditEvent } from '../utils/labPersistenceService';
 import { getActiveSensitivityTests } from '../utils/matrixEngine';
+import { useAuth } from './AuthContext';
 import { useDisclaimer } from './DisclaimerContext';
+import {
+    PUBLIC_MAP_SAMPLES_COLLECTION,
+    buildPublicMapSampleDoc,
+    hydratePublicMapDocToSample,
+    reconcilePublicMapSamples,
+    syncPublicMapSampleInBatch,
+    syncPublicMapSampleInTx,
+} from '../utils/publicMapSync';
 import {
     IS_LOCAL_TEST_SANDBOX,
     getSandboxState,
     subscribeSandbox,
 } from '../utils/devTestSandbox';
-
-const OWNER_EMAIL = 'ohad126@gmail.com';
 
 interface BioshieldContextType {
     samples: Sample[];
@@ -117,23 +123,38 @@ function generateId(prefix: string): string {
 }
 
 export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+    const { user, isSampler, isSystemAdmin, loading: authLoading } = useAuth();
     const { hasAcceptedCurrentVersion } = useDisclaimer();
     const [samples, setSamples] = useState<Sample[]>([]);
     const [results, setResults] = useState<Record<string, SensitivityTest[]>>({});
     const [activeView, setActiveView] = useState('landing');
     const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
+    const hasReconciledPublicMapRef = useRef(false);
 
-    // Real-time listener for samples — gated until visitor/user has accepted the active disclaimer version
+    // Real-time listener:
+    // - Guests (!user or !isSampler) read ONLY from `public_map_samples` (zero PII, zero unpublished results).
+    // - Authenticated authorized users read from `samples`.
     useEffect(() => {
-        if (!hasAcceptedCurrentVersion) {
+        if (authLoading || !hasAcceptedCurrentVersion) {
             setSamples([]);
             setResults({});
             return;
         }
 
+        const isAuthorizedMember = Boolean(user && isSampler);
+
         if (IS_LOCAL_TEST_SANDBOX) {
             const syncSandboxSamples = () => {
-                const fetchedSamples = [...getSandboxState().samples];
+                const rawSamples = [...getSandboxState().samples];
+                const fetchedSamples: Sample[] = isAuthorizedMember
+                    ? rawSamples
+                    : rawSamples
+                          .map((s) => {
+                              const pubDoc = buildPublicMapSampleDoc(s);
+                              return pubDoc ? hydratePublicMapDocToSample(s.id, pubDoc) : null;
+                          })
+                          .filter((s): s is Sample => s !== null);
+
                 setSamples(fetchedSamples);
                 const extractedResults: Record<string, SensitivityTest[]> = {};
                 fetchedSamples.forEach((s) => {
@@ -145,6 +166,33 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             };
             syncSandboxSamples();
             return subscribeSandbox(syncSandboxSamples);
+        }
+
+        if (!isAuthorizedMember) {
+            const pubQuery = query(
+                collection(db, PUBLIC_MAP_SAMPLES_COLLECTION),
+                orderBy('date', 'desc')
+            );
+            const unsubscribePub = onSnapshot(
+                pubQuery,
+                (snapshot) => {
+                    const publicSamples: Sample[] = snapshot.docs.map((d) =>
+                        hydratePublicMapDocToSample(d.id, d.data())
+                    );
+                    setSamples(publicSamples);
+                    const extractedResults: Record<string, SensitivityTest[]> = {};
+                    publicSamples.forEach((s) => {
+                        if (s.results) {
+                            extractedResults[s.id] = s.results;
+                        }
+                    });
+                    setResults(extractedResults);
+                },
+                (error) => {
+                    console.error('Error fetching public map samples: ', error);
+                }
+            );
+            return () => unsubscribePub();
         }
 
         const q = query(collection(db, 'samples'), orderBy('date', 'desc'));
@@ -167,6 +215,13 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                     }
                 });
                 setResults(extractedResults);
+
+                if (isSystemAdmin && !hasReconciledPublicMapRef.current) {
+                    hasReconciledPublicMapRef.current = true;
+                    reconcilePublicMapSamples(fetchedSamples).catch((err) => {
+                        console.warn('[PublicMapSync] Background reconciliation warning:', err);
+                    });
+                }
             },
             (error) => {
                 console.error('Error fetching samples: ', error);
@@ -174,7 +229,7 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         );
 
         return () => unsubscribe();
-    }, [hasAcceptedCurrentVersion]);
+    }, [authLoading, hasAcceptedCurrentVersion, user?.uid, isSampler, isSystemAdmin]);
 
     const selectSample = (id: string | null) => {
         setSelectedSampleId(id);
@@ -200,17 +255,16 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         const emailKey = currentUser.email.trim().toLowerCase();
-        const isOwner = emailKey === OWNER_EMAIL;
 
         const whitelistSnap = await fetchLiveDoc(doc(db, 'whitelist', emailKey));
-        if (!whitelistSnap.exists() && !isOwner) {
+        if (!whitelistSnap.exists()) {
             throw createPermissionError(
                 'השמירה נחסמה: הרשאת המשתמש שלך הוסרה מהמערכת בזמן שהמסך היה פתוח. הנתונים שכבר נשמרו לא נפגעו.'
             );
         }
 
-        const whitelistData = whitelistSnap.exists() ? (whitelistSnap.data() as Record<string, any>) : {};
-        const effectiveRole = isOwner ? 'system_admin' : (whitelistData.role || 'sampler');
+        const whitelistData = whitelistSnap.data() as Record<string, any>;
+        const effectiveRole = whitelistData.role || 'sampler';
         const isSysAdmin = effectiveRole === 'system_admin';
         const actorLabel = (whitelistData.fullName && String(whitelistData.fullName).trim()) || currentUser.email;
 
@@ -314,7 +368,12 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         };
 
         try {
-            const docRef = await addDoc(collection(db, 'samples'), newSample);
+            const docRef = doc(collection(db, 'samples'));
+            const batch = writeBatch(db);
+            batch.set(docRef, newSample);
+            syncPublicMapSampleInBatch(batch, docRef.id, newSample);
+            await batch.commit();
+
             await logActivity('CREATE_SAMPLE', {
                 sampleId: docRef.id,
                 internalId: newInternalId,
@@ -365,11 +424,17 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         try {
             const { liveSample } = await verifyLiveSampleWriteAccess(id);
             const sampleRef = doc(db, 'samples', id);
-            await updateDoc(sampleRef, {
+            const batch = writeBatch(db);
+            batch.update(sampleRef, {
                 isArchived,
                 editSource: 'MANUAL_FORM',
                 lastLockToken: null,
             });
+            syncPublicMapSampleInBatch(batch, id, {
+                ...liveSample,
+                isArchived,
+            });
+            await batch.commit();
             await logActivity('TOGGLE_ARCHIVE', {
                 sampleId: id,
                 internalId: liveSample.internalId,
@@ -385,7 +450,10 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
     const deleteSample = async (id: string) => {
         try {
             const { liveSample } = await verifyLiveSampleWriteAccess(id, { requireSystemAdmin: true });
-            await deleteDoc(doc(db, 'samples', id));
+            const batch = writeBatch(db);
+            batch.delete(doc(db, 'samples', id));
+            syncPublicMapSampleInBatch(batch, id, null);
+            await batch.commit();
             await logActivity('DELETE_SAMPLE', {
                 sampleId: id,
                 internalId: liveSample.internalId,
@@ -490,20 +558,18 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                 const labKey = getLabDocKey(canonicalLab);
 
                 // Re-verify live whitelist inside transaction
-                if (actorEmail !== OWNER_EMAIL) {
-                    const wlSnap = await tx.get(doc(db, 'whitelist', actorEmail));
-                    if (!wlSnap.exists()) {
-                        throw createPermissionError('השמירה נחסמה: הרשאת המשתמש הוסרה.');
-                    }
-                    const wl = wlSnap.data();
-                    if (
-                        wl.role !== 'system_admin' &&
-                        (wl.role !== 'lab_admin' || !canonicalLab || !isSameLab(wl.assignedLab, canonicalLab))
-                    ) {
-                        throw createPermissionError(
-                            'השמירה נחסמה: הרשאותיך או שיוך המעבדה השתנו בזמן שהמסך היה פתוח.'
-                        );
-                    }
+                const wlSnap = await tx.get(doc(db, 'whitelist', actorEmail));
+                if (!wlSnap.exists()) {
+                    throw createPermissionError('השמירה נחסמה: הרשאת המשתמש הוסרה.');
+                }
+                const wl = wlSnap.data();
+                if (
+                    wl.role !== 'system_admin' &&
+                    (wl.role !== 'lab_admin' || !canonicalLab || !isSameLab(wl.assignedLab, canonicalLab))
+                ) {
+                    throw createPermissionError(
+                        'השמירה נחסמה: הרשאותיך או שיוך המעבדה השתנו בזמן שהמסך היה פתוח.'
+                    );
                 }
 
                 // Section 11: Block manual form saves whenever the lab's Matrix is actively locked!
@@ -946,13 +1012,16 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                 ];
 
                 const updates: Record<string, any> = {
-                    results: mergedResults,
                     history: updatedHistory,
-                    resultsRevision: (liveSample.resultsRevision ?? 0) + (deltas.length > 0 ? 1 : 0),
-                    testServerMeta: nextServerMeta,
                     editSource: 'MANUAL_FORM',
                     lastLockToken: null,
                 };
+
+                if (deltas.length > 0) {
+                    updates.results = mergedResults;
+                    updates.resultsRevision = (liveSample.resultsRevision ?? 0) + 1;
+                    updates.testServerMeta = nextServerMeta;
+                }
 
                 if (sanitizedFieldTrials !== undefined) {
                     updates.fieldTrials = sanitizedFieldTrials;
@@ -985,6 +1054,12 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
                 }
 
                 tx.update(sampleRef, updates);
+                syncPublicMapSampleInTx(tx, sampleId, {
+                    ...liveSample,
+                    results: deltas.length > 0 ? mergedResults : (liveSample.results || []),
+                    labStatus: updates.labStatus ?? liveSample.labStatus,
+                    status: updates.status ?? liveSample.status,
+                });
 
                 // Write lab_save_batches & lab_audit_events when sensitivity test deltas occurred (Section 21)
                 if (deltas.length > 0 && canonicalLab && labKey) {
@@ -1142,7 +1217,13 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
             payload.editSource = 'MANUAL_FORM';
             payload.lastLockToken = null;
 
-            await updateDoc(sampleRef, payload);
+            const batch = writeBatch(db);
+            batch.update(sampleRef, payload);
+            syncPublicMapSampleInBatch(batch, id, {
+                ...liveSample,
+                ...(payload as Partial<Sample>),
+            });
+            await batch.commit();
 
             if (changes.lab !== undefined) {
                 await logActivity('REASSIGN_SAMPLE_LAB', {

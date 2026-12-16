@@ -39,8 +39,7 @@ import {
 import { getActiveSensitivityTests, normalizeDosageString, normalizeUnit } from './matrixEngine';
 import { logActivity } from './logging';
 import { IS_LOCAL_TEST_SANDBOX } from './devTestSandbox';
-
-const OWNER_EMAIL = 'ohad126@gmail.com';
+import { syncPublicMapSampleInTx } from './publicMapSync';
 
 export interface MatrixSaveOperation {
   sampleId: string;
@@ -410,8 +409,6 @@ async function verifyTxUserAuthorizedForLab(
   canonicalLab: string
 ): Promise<void> {
   const emailKey = actor.email.trim().toLowerCase();
-  const isOwner = emailKey === OWNER_EMAIL;
-  if (isOwner) return;
 
   const wlSnap = await tx.get(doc(db, 'whitelist', emailKey));
   if (!wlSnap.exists()) {
@@ -903,6 +900,11 @@ export async function executeMatrixSaveBatch(params: {
             lastLockToken: lockToken,
             editSource: 'MATRIX',
           });
+          syncPublicMapSampleInTx(tx, sid, {
+            ...liveSample,
+            results: nextResults,
+            status: nextSampleStatus,
+          });
         }
 
         // Write central save batch document
@@ -1277,6 +1279,10 @@ export async function executeMatrixSaveBatch(params: {
             testServerMeta: nextServerMeta,
             lastLockToken: lockToken,
             editSource: 'MATRIX',
+          });
+          syncPublicMapSampleInTx(tx, sid, {
+            ...liveSample,
+            results: nextResults,
           });
         }
 
@@ -1824,6 +1830,11 @@ export async function executeOneStepRollback(params: {
         lastLockToken: lockToken,
         editSource: 'MATRIX',
       });
+      syncPublicMapSampleInTx(tx, sid, {
+        ...liveSample,
+        results: nextResults,
+        status: nextSampleStatus,
+      });
     }
 
     // Mark original save batch as rolled back (preserved in full in DB, never deleted!)
@@ -1973,6 +1984,10 @@ export async function abortAndRevertPartialBatch(params: {
         resultsRevision: (liveSample.resultsRevision ?? 0) + 1,
         lastLockToken: params.lockToken,
         editSource: 'MATRIX',
+      });
+      syncPublicMapSampleInTx(tx, sid, {
+        ...liveSample,
+        results: nextResults,
       });
     }
 
