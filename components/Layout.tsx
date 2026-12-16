@@ -20,6 +20,13 @@ import {
 } from 'lucide-react';
 import { AccessibilityWidget } from './AccessibilityWidget';
 import { formatLabDisplayName } from '../utils/labs';
+import { useDisclaimer } from '../context/DisclaimerContext';
+import { DISCLAIMER_FOOTER_LINK_LABEL } from '../utils/disclaimerCatalog';
+import {
+  IS_LOCAL_TEST_SANDBOX,
+  applySandboxUrlParams,
+  sandboxLoginAs,
+} from '../utils/devTestSandbox';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -31,6 +38,13 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, isSystemAdmin, isLabManager, canAccessLabMonitor, assignedLab, isSampler } = useAuth();
+  const { openDisclaimerModal, isAnyDisclaimerModalOpen } = useDisclaimer();
+
+  useEffect(() => {
+    if (IS_LOCAL_TEST_SANDBOX && location.search.includes('__sandbox_')) {
+      applySandboxUrlParams();
+    }
+  }, [location.search]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -59,7 +73,11 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      if (IS_LOCAL_TEST_SANDBOX) {
+        sandboxLoginAs(null);
+      } else {
+        await signOut(auth);
+      }
       navigate('/login');
     } catch (error) {
       console.error('Logout failed', error);
@@ -242,12 +260,26 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         </header>
 
         {/* Scrollable Content Area */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-8 relative">
+        <main
+          className={`flex-1 ${
+            isAnyDisclaimerModalOpen ? 'overflow-hidden' : 'overflow-y-auto'
+          } p-4 md:p-8 relative`}
+        >
           <div className="max-w-6xl mx-auto">
             {children}
           </div>
 
           <footer className="mt-8 md:mt-12 py-6 md:py-8 border-t border-slate-200 text-center">
+            <div className="mb-2.5">
+              <button
+                type="button"
+                onClick={() => openDisclaimerModal()}
+                data-testid="footer-disclaimer-link"
+                className="text-xs md:text-sm font-bold text-blue-600 hover:text-blue-700 hover:underline transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded px-1"
+              >
+                {DISCLAIMER_FOOTER_LINK_LABEL}
+              </button>
+            </div>
             <p className="text-[10px] md:text-xs text-slate-400 mb-1">© {currentDateTime.getFullYear()} ON-LAB-IL - הפורטל הלאומי לאיגוד המידע לעמידות לפונגצידים. כל הזכויות שמורות.</p>
             <p className="text-[10px] md:text-xs text-slate-400 font-medium">יוצר המערכת: אוהד נוריאל ohad.agri@gmail.com</p>
           </footer>

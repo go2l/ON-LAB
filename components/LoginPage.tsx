@@ -21,7 +21,7 @@ export const LoginPage: React.FC = () => {
     };
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-slate-100" dir="rtl">
+        <div className="flex flex-col items-center justify-center min-h-[calc(100vh-14rem)] py-8 bg-slate-100" dir="rtl">
             <div className="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden">
                 <div className="bg-blue-600 p-8 text-center">
                     <div className="flex justify-center mb-4">
@@ -67,7 +67,6 @@ export const LoginPage: React.FC = () => {
                     </div>
                 </div>
             </div>
-            <p className="mt-6 text-slate-400 text-sm">© {new Date().getFullYear()} ON-LAB-IL</p>
         </div>
     );
 };

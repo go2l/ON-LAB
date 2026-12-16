@@ -22,6 +22,10 @@ import {
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import { logActivity } from '../utils/logging';
+import { useDisclaimer } from '../context/DisclaimerContext';
+import { appendDisclaimerSheetToWorkbook } from '../utils/disclaimerExcel';
+import { DISCLAIMER_EXCEL_SHEET_NAME } from '../utils/disclaimerCatalog';
+import { LabConcentrationNotice } from './LabConcentrationNotice';
 
 interface ReportsDashboardProps {
     samples: Sample[];
@@ -53,6 +57,7 @@ import { useAuth } from '../context/AuthContext';
 
 export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, results }) => {
     const { isSystemAdmin } = useAuth();
+    const { activeDisclaimer } = useDisclaimer();
     // 1. Filters State
     const [selectedLab, setSelectedLab] = useState('כל המעבדות');
     const [dateRange, setDateRange] = useState({ start: '', end: '' });
@@ -278,9 +283,16 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
             XLSX.utils.book_append_sheet(wb, ws, sheet.name);
         });
 
+        // Always append the separate 'משמעות הנתונים' sheet without altering data tables (Section 18)
+        appendDisclaimerSheetToWorkbook(wb, activeDisclaimer);
+
         const fileName = `ON-LAB-IL_Reports_${new Date().toISOString().split('T')[0]}.xlsx`;
         XLSX.writeFile(wb, fileName);
-        await logActivity('EXPORT_DATA', { type: 'EXCEL', sheets: sheets.map(s => s.name) });
+        await logActivity('EXPORT_DATA', {
+            type: 'EXCEL',
+            sheets: [...sheets.map(s => s.name), DISCLAIMER_EXCEL_SHEET_NAME],
+            disclaimerVersion: activeDisclaimer.version,
+        });
     };
 
     const handleFullBackup = async () => {
@@ -508,15 +520,17 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
 
             {/* 3. RIGHT PANEL: Live Preview */}
             <div className="flex-1 bg-white rounded-[32px] p-6 shadow-sm border border-slate-100 flex flex-col overflow-hidden">
-                <div className="flex items-center gap-3 mb-6">
+                <div className="flex items-center gap-3 mb-4">
                     <div className="p-2 bg-slate-50 rounded-xl">
                         <Eye className="w-5 h-5 text-blue-600" />
                     </div>
                     <div>
                         <h3 className="font-bold text-slate-800">תצוגה מקדימה</h3>
-                        <p className="text-xs text-slate-500">גליון פעיל: {activeSheet?.name} (עד 50 שורות)</p>
+                        <p className="text-xs text-slate-500">גליון פעיל: {activeSheet?.name} (עד 50 שורות) • בקובץ האקסל מצורף אוטומטית גיליון „{DISCLAIMER_EXCEL_SHEET_NAME}”</p>
                     </div>
                 </div>
+
+                <LabConcentrationNotice className="mb-4" />
 
                 <div className="flex-1 overflow-auto border border-slate-100 rounded-2xl bg-slate-50/50">
                     <table className="w-full text-right bg-white text-sm">

@@ -23,10 +23,66 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/whitelist/$(userEmail())).data;
     }
 
+    function isRegisteredWhitelistedUser() {
+      return isOhad() || hasWhitelistDoc();
+    }
+
     // System Admin: Full permissions across all labs and user management
     function isSystemAdmin() {
       return isOhad() || (
         hasWhitelistDoc() && whitelistData().role == 'system_admin'
+      );
+    }
+
+    // =========================================================================
+    // Disclaimer Versioning & Server-Enforced User Acceptance Helpers
+    // =========================================================================
+
+    function currentDisclaimerVersion() {
+      return exists(/databases/$(database)/documents/disclaimer_config/current)
+        ? get(/databases/$(database)/documents/disclaimer_config/current).data.activeVersion
+        : '1.0';
+    }
+
+    function isPublishedDisclaimerVersion(ver) {
+      return ver is string && ver.size() > 0 && ver.size() <= 32 && (
+        (
+          exists(/databases/$(database)/documents/disclaimer_versions/$(ver)) &&
+          get(/databases/$(database)/documents/disclaimer_versions/$(ver)).data.status == 'active'
+        ) || (
+          !exists(/databases/$(database)/documents/disclaimer_config/current) &&
+          ver == '1.0'
+        )
+      );
+    }
+
+    function hasAcceptedActiveDisclaimer() {
+      let activeVer = currentDisclaimerVersion();
+      let acceptanceDocId = request.auth.uid + '_' + activeVer;
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)) &&
+        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.accepted == true &&
+        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.userId == request.auth.uid &&
+        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.disclaimerVersion == activeVer;
+    }
+
+    function isTrustedUserName(nameVal) {
+      return nameVal is string && nameVal.size() > 0 && nameVal.size() <= 200 && (
+        (
+          hasWhitelistDoc() &&
+          'fullName' in whitelistData() &&
+          whitelistData().fullName is string &&
+          whitelistData().fullName.trim().size() > 0 &&
+          nameVal == whitelistData().fullName.trim()
+        ) ||
+        (
+          'name' in request.auth.token &&
+          request.auth.token.name is string &&
+          request.auth.token.name.trim().size() > 0 &&
+          nameVal == request.auth.token.name.trim()
+        ) ||
+        nameVal == userEmail() ||
+        nameVal == request.auth.token.email
       );
     }
 
@@ -116,22 +172,117 @@ service cloud.firestore {
       );
     }
 
-    // Whitelist Collection:
+    // =========================================================================
+    // Disclaimer Config, Immutable Versions & User Acceptances Collections
+    // =========================================================================
+
+    match /disclaimer_config/{configId} {
+      allow read: if true;
+      allow create, update: if configId == 'current' &&
+        isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        request.resource.data.activeVersion is string &&
+        request.resource.data.activeVersion.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/disclaimer_versions/$(request.resource.data.activeVersion)) &&
+        getAfter(/databases/$(database)/documents/disclaimer_versions/$(request.resource.data.activeVersion)).data.status == 'active' &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /disclaimer_versions/{versionId} {
+      allow read: if true;
+      allow create: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        request.resource.data.version == versionId &&
+        request.resource.data.versionId is string &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.fullText is string &&
+        request.resource.data.fullText.size() > 0 &&
+        request.resource.data.paragraphs is list &&
+        request.resource.data.paragraphs.size() > 0 &&
+        request.resource.data.status in ['active', 'historical'] &&
+        request.resource.data.createdAt == request.time;
+      // Immutable content: published version text/title/version can NEVER be edited retroactively; only status can transition
+      allow update: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        request.resource.data.version == resource.data.version &&
+        request.resource.data.versionId == resource.data.versionId &&
+        request.resource.data.title == resource.data.title &&
+        request.resource.data.fullText == resource.data.fullText &&
+        request.resource.data.paragraphs == resource.data.paragraphs &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.effectiveFrom == resource.data.effectiveFrom &&
+        request.resource.data.status in ['active', 'historical'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /disclaimer_acceptances/{acceptanceId} {
+      // No public read. User can read only their own acceptance(s); System Admin (after accepting) can read all.
+      allow get: if isAuthenticated() && (
+        (isSystemAdmin() && hasAcceptedActiveDisclaimer()) ||
+        (
+          acceptanceId.size() > request.auth.uid.size() + 1 &&
+          acceptanceId[0:request.auth.uid.size() + 1] == request.auth.uid + '_'
+        ) ||
+        (resource != null && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAuthenticated() && (
+        (isSystemAdmin() && hasAcceptedActiveDisclaimer()) ||
+        resource.data.userId == request.auth.uid
+      );
+      // Strict self-only creation with server timestamp, active published version, trusted name, and atomic audit log
+      allow create: if isAuthenticated() &&
+        isRegisteredWhitelistedUser() &&
+        request.resource.data.keys().hasOnly([
+          'acceptanceId',
+          'userId',
+          'userEmail',
+          'userName',
+          'disclaimerVersion',
+          'acceptedAt',
+          'accepted',
+          'acceptanceSource'
+        ]) &&
+        acceptanceId == request.auth.uid + '_' + request.resource.data.disclaimerVersion &&
+        request.resource.data.acceptanceId == acceptanceId &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.userEmail == userEmail() &&
+        isTrustedUserName(request.resource.data.userName) &&
+        request.resource.data.disclaimerVersion == currentDisclaimerVersion() &&
+        isPublishedDisclaimerVersion(request.resource.data.disclaimerVersion) &&
+        request.resource.data.acceptedAt == request.time &&
+        request.resource.data.accepted == true &&
+        request.resource.data.acceptanceSource == 'registered_user' &&
+        existsAfter(/databases/$(database)/documents/activity_logs/$('disclaimer_accept_' + acceptanceId));
+      // Historical & current acceptances are strictly immutable from client permissions
+      allow update, delete: if false;
+    }
+
+    // Whitelist Collection (own doc readable pre-acceptance for auth/name bootstrap; admin management requires acceptance):
     match /whitelist/{email} {
-      allow read: if isSystemAdmin() || (isAuthenticated() && userEmail() == email);
+      allow read: if (isAuthenticated() && userEmail() == email) ||
+        (isSystemAdmin() && hasAcceptedActiveDisclaimer());
       allow create, update: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
         request.resource.data.role in ['sampler', 'lab_admin', 'system_admin'] &&
         (
           request.resource.data.role != 'lab_admin' ||
           ('assignedLab' in request.resource.data && isValidKnownLab(request.resource.data.assignedLab))
         );
-      allow delete: if isSystemAdmin() && email != 'ohad126@gmail.com';
+      allow delete: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        email != 'ohad126@gmail.com';
     }
 
-    // Users Profile Metadata Collection:
+    // Users Profile Metadata Collection (own doc readable/syncable on login; admin reads/writes require acceptance):
     match /users/{userId} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isSystemAdmin());
-      allow write: if isSystemAdmin() || (
+      allow read: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        (isSystemAdmin() && hasAcceptedActiveDisclaimer())
+      );
+      allow write: if (isSystemAdmin() && hasAcceptedActiveDisclaimer()) || (
         isAuthenticated() &&
         request.auth.uid == userId &&
         hasWhitelistDoc() &&
@@ -144,45 +295,49 @@ service cloud.firestore {
       );
     }
 
-    // Samples Collection:
+    // Samples Collection (public read policy preserved; all protected writes require active disclaimer acceptance):
     match /samples/{sampleId} {
       allow read: if true;
-      allow create: if isSamplerOrAbove();
-      allow update: if passesLabLockCoordination(resource.data) && (
-        isSystemAdmin() || (
-          isLabManagerForLab(resource.data.lab) &&
-          request.resource.data.lab == resource.data.lab &&
-          request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly([
-              'status',
-              'labStatus',
-              'results',
-              'fieldTrials',
-              'history',
-              'isArchived',
-              'isolates',
-              'resultsRevision',
-              'testServerMeta',
-              'lastLockToken',
-              'editSource'
-            ])
-        )
-      );
-      allow delete: if isSystemAdmin();
+      allow create: if isSamplerOrAbove() && hasAcceptedActiveDisclaimer();
+      allow update: if hasAcceptedActiveDisclaimer() &&
+        passesLabLockCoordination(resource.data) && (
+          isSystemAdmin() || (
+            isLabManagerForLab(resource.data.lab) &&
+            request.resource.data.lab == resource.data.lab &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'status',
+                'labStatus',
+                'results',
+                'fieldTrials',
+                'history',
+                'isArchived',
+                'isolates',
+                'resultsRevision',
+                'testServerMeta',
+                'lastLockToken',
+                'editSource'
+              ])
+          )
+        );
+      allow delete: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
     }
 
     // Lab Edit Locks Collection (1 lock document per lab: 'bar_ilan' | 'eden')
-    // Read open to authorized lab managers so Manual Form lock check succeeds; writes currently gated to isOhad() during controlled rollout
     match /lab_locks/{labKey} {
-      allow read: if labKey in ['bar_ilan', 'eden'] && isAuthorizedForLabKey(labKey);
-      allow create: if isOhad() &&
+      allow read: if hasAcceptedActiveDisclaimer() &&
+        labKey in ['bar_ilan', 'eden'] &&
+        isAuthorizedForLabKey(labKey);
+      allow create: if hasAcceptedActiveDisclaimer() &&
+        isOhad() &&
         labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(labKey) &&
         request.resource.data.labKey == labKey &&
         request.resource.data.holderUid == request.auth.uid &&
         request.resource.data.heartbeatAt == request.time &&
         request.resource.data.acquiredAt == request.time;
-      allow update: if isOhad() &&
+      allow update: if hasAcceptedActiveDisclaimer() &&
+        isOhad() &&
         labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(labKey) &&
         request.resource.data.labKey == labKey &&
@@ -209,36 +364,45 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Lab Test Rounds Collection (currently gated to isOhad() during controlled rollout)
+    // Lab Test Rounds Collection
     match /lab_test_rounds/{roundId} {
-      allow read: if isOhad() && isAuthorizedForLabKey(resource.data.labKey);
-      allow create: if isOhad() &&
+      allow read: if hasAcceptedActiveDisclaimer() &&
+        isOhad() &&
+        isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if hasAcceptedActiveDisclaimer() &&
+        isOhad() &&
         request.resource.data.labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(request.resource.data.labKey) &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.updatedAt == request.time;
-      allow update: if isOhad() &&
+      allow update: if hasAcceptedActiveDisclaimer() &&
+        isOhad() &&
         isAuthorizedForLabKey(resource.data.labKey) &&
         request.resource.data.labKey == resource.data.labKey &&
         request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
 
-    // Lab Save Batches Collection (supports atomic save tracking, partial recovery, and 1-step rollback)
+    // Lab Save Batches Collection
     match /lab_save_batches/{batchId} {
-      allow read: if isAuthorizedForLabKey(resource.data.labKey);
-      allow create: if request.resource.data.labKey in ['bar_ilan', 'eden'] &&
+      allow read: if hasAcceptedActiveDisclaimer() &&
+        isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if hasAcceptedActiveDisclaimer() &&
+        request.resource.data.labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(request.resource.data.labKey) &&
         request.resource.data.serverTimestamp == request.time;
-      allow update: if isAuthorizedForLabKey(resource.data.labKey) &&
+      allow update: if hasAcceptedActiveDisclaimer() &&
+        isAuthorizedForLabKey(resource.data.labKey) &&
         request.resource.data.labKey == resource.data.labKey;
       allow delete: if false;
     }
 
-    // Lab Audit Events Collection (Immutable audit trail with server-enforced timestamp & identity)
+    // Lab Audit Events Collection
     match /lab_audit_events/{eventId} {
-      allow read: if isAuthorizedForLabKey(resource.data.labKey);
-      allow create: if request.resource.data.labKey in ['bar_ilan', 'eden'] &&
+      allow read: if hasAcceptedActiveDisclaimer() &&
+        isAuthorizedForLabKey(resource.data.labKey);
+      allow create: if hasAcceptedActiveDisclaimer() &&
+        request.resource.data.labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(request.resource.data.labKey) &&
         request.resource.data.serverTimestamp == request.time &&
         request.resource.data.actorUid == request.auth.uid;
@@ -248,34 +412,53 @@ service cloud.firestore {
     // Legacy results collection (unused; results are embedded in samples):
     match /results/{resultId} {
       allow read: if true;
-      allow write: if isSystemAdmin();
+      allow write: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
     }
 
-    // Activity Logs (Immutable system log):
+    // Activity Logs (Immutable system log with atomic disclaimer event verification):
     match /activity_logs/{logId} {
-      allow create: if isAuthenticated();
-      allow read: if isSystemAdmin();
+      allow create: if isAuthenticated() && (
+        (
+          request.resource.data.action == 'DISCLAIMER_ACCEPTED' &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.serverTimestamp == request.time &&
+          'details' in request.resource.data &&
+          request.resource.data.details.disclaimerVersion is string &&
+          request.resource.data.details.acceptanceId == request.auth.uid + '_' + request.resource.data.details.disclaimerVersion &&
+          logId == 'disclaimer_accept_' + request.resource.data.details.acceptanceId &&
+          existsAfter(/databases/$(database)/documents/disclaimer_acceptances/$(request.resource.data.details.acceptanceId))
+        ) || (
+          request.resource.data.action == 'DISCLAIMER_ACCEPT_FAILED' &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.serverTimestamp == request.time
+        ) || (
+          !(request.resource.data.action in ['DISCLAIMER_ACCEPTED', 'DISCLAIMER_ACCEPT_FAILED']) &&
+          (request.resource.data.action == 'LOGIN' || hasAcceptedActiveDisclaimer())
+        )
+      );
+      allow read: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
+      allow update, delete: if false;
     }
 
-    // Guidelines CMS Collections:
+    // Guidelines CMS Collections (public read preserved; admin writes require acceptance):
     match /guidelines/{documentId} {
       allow read: if true;
-      allow write: if isOhad();
+      allow write: if isOhad() && hasAcceptedActiveDisclaimer();
     }
 
     match /guidelines_revisions/{revisionId} {
       allow read: if true;
-      allow write: if isOhad();
+      allow write: if isOhad() && hasAcceptedActiveDisclaimer();
     }
 
     match /guidelines_media/{mediaId} {
       allow read: if true;
-      allow write: if isOhad();
+      allow write: if isOhad() && hasAcceptedActiveDisclaimer();
     }
 
     match /guidelines_audit/{auditId} {
       allow read: if true;
-      allow write: if isOhad();
+      allow write: if isOhad() && hasAcceptedActiveDisclaimer();
     }
   }
 }

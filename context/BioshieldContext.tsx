@@ -38,6 +38,12 @@ import {
 } from '../utils/labLockService';
 import { recordStandaloneLabAuditEvent } from '../utils/labPersistenceService';
 import { getActiveSensitivityTests } from '../utils/matrixEngine';
+import { useDisclaimer } from './DisclaimerContext';
+import {
+    IS_LOCAL_TEST_SANDBOX,
+    getSandboxState,
+    subscribeSandbox,
+} from '../utils/devTestSandbox';
 
 const OWNER_EMAIL = 'ohad126@gmail.com';
 
@@ -111,13 +117,36 @@ function generateId(prefix: string): string {
 }
 
 export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+    const { hasAcceptedCurrentVersion } = useDisclaimer();
     const [samples, setSamples] = useState<Sample[]>([]);
     const [results, setResults] = useState<Record<string, SensitivityTest[]>>({});
     const [activeView, setActiveView] = useState('landing');
     const [selectedSampleId, setSelectedSampleId] = useState<string | null>(null);
 
-    // Real-time listener for samples
+    // Real-time listener for samples — gated until visitor/user has accepted the active disclaimer version
     useEffect(() => {
+        if (!hasAcceptedCurrentVersion) {
+            setSamples([]);
+            setResults({});
+            return;
+        }
+
+        if (IS_LOCAL_TEST_SANDBOX) {
+            const syncSandboxSamples = () => {
+                const fetchedSamples = [...getSandboxState().samples];
+                setSamples(fetchedSamples);
+                const extractedResults: Record<string, SensitivityTest[]> = {};
+                fetchedSamples.forEach((s) => {
+                    if (s.results) {
+                        extractedResults[s.id] = getActiveSensitivityTests(s.results);
+                    }
+                });
+                setResults(extractedResults);
+            };
+            syncSandboxSamples();
+            return subscribeSandbox(syncSandboxSamples);
+        }
+
         const q = query(collection(db, 'samples'), orderBy('date', 'desc'));
 
         const unsubscribe = onSnapshot(
@@ -145,7 +174,7 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         );
 
         return () => unsubscribe();
-    }, []);
+    }, [hasAcceptedCurrentVersion]);
 
     const selectSample = (id: string | null) => {
         setSelectedSampleId(id);
@@ -161,6 +190,10 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
         actorUid: string;
         actorEmail: string;
     }> => {
+        if (!hasAcceptedCurrentVersion) {
+            throw createPermissionError('הפעולה נחסמה: יש לקרוא ולאשר את נוסח ההבהרה העדכני לפני ביצוע פעולות במערכת.');
+        }
+
         const currentUser = auth.currentUser;
         if (!currentUser || !currentUser.email) {
             throw createPermissionError('השמירה נחסמה: אינך מחובר למערכת. יש להתחבר מחדש.');
@@ -227,6 +260,10 @@ export const BioshieldProvider: React.FC<{ children: ReactNode }> = ({ children 
     const addSample = async (
         newSampleData: Omit<Sample, 'id' | 'status' | 'internalId' | 'history'> & { status?: SampleStatus }
     ) => {
+        if (!hasAcceptedCurrentVersion) {
+            throw createPermissionError('הפעולה נחסמה: יש לקרוא ולאשר את נוסח ההבהרה העדכני לפני הזנת דגימה.');
+        }
+
         const pathogen = newSampleData.pathogen || 'Unknown';
 
         let prefix = 'UN';

@@ -432,3 +432,43 @@ export interface GuidelinesAuditEvent {
   user: string;
 }
 
+// ============================================================================
+// Disclaimer & User Acceptance Mechanism Types
+// ============================================================================
+
+export type DisclaimerVersionStatus = 'active' | 'historical';
+
+export interface DisclaimerVersionDefinition {
+  versionId: string;
+  version: string;
+  title: string;
+  paragraphs: readonly string[];
+  fullText: string;
+  createdAt: string;
+  effectiveFrom: string;
+  status: DisclaimerVersionStatus;
+}
+
+export interface GuestDisclaimerAcceptance {
+  accepted: boolean;
+  disclaimerVersion: string;
+  acceptedAt: string; // Device ISO clock
+}
+
+export interface RegisteredDisclaimerAcceptance {
+  acceptanceId: string;
+  userId: string;
+  userEmail?: string;
+  userName: string;
+  disclaimerVersion: string;
+  acceptedAt: any; // Firestore Server Timestamp
+  accepted: boolean;
+  acceptanceSource: 'registered_user';
+}
+
+export type AdminDisclaimerApprovalState =
+  | 'APPROVED_CURRENT'
+  | 'APPROVED_PREVIOUS'
+  | 'NOT_APPROVED';
+
+

@@ -30,6 +30,8 @@ import {
     formatLabDisplayName,
     normalizeLabName
 } from '../utils/labs';
+import { AdminDisclaimerAcceptancesSection } from './AdminDisclaimerAcceptancesSection';
+import { IS_LOCAL_TEST_SANDBOX, getSandboxState } from '../utils/devTestSandbox';
 
 export type ManagedRole = 'sampler' | 'lab_admin' | 'system_admin';
 
@@ -92,6 +94,34 @@ export const UsersManagement: React.FC = () => {
         setLoading(true);
         setError('');
         try {
+            if (IS_LOCAL_TEST_SANDBOX) {
+                const s = getSandboxState();
+                const userList: WhitelistedUser[] = Object.values(s.whitelist).map((data) => {
+                    const emailId = data.email.toLowerCase();
+                    const effectiveRole: ManagedRole =
+                        emailId === OWNER_EMAIL ? 'system_admin' : data.role;
+                    const normalizedLab = normalizeLabName(data.assignedLab);
+                    return {
+                        email: emailId,
+                        role: effectiveRole,
+                        assignedLab: effectiveRole === 'lab_admin' ? normalizedLab : null,
+                        rawAssignedLab: data.assignedLab || null,
+                        fullName: data.fullName || '',
+                        occupation: data.occupation || '',
+                        company: data.company || '',
+                        phone: data.phone || '',
+                        createdAt: data.createdAt,
+                        updatedAt: data.updatedAt,
+                    };
+                });
+                userList.sort((a, b) =>
+                    (a.fullName || a.email).localeCompare(b.fullName || b.email, 'he-IL')
+                );
+                setUsers(userList);
+                setLoading(false);
+                return;
+            }
+
             const querySnapshot = await getDocs(collection(db, 'whitelist'));
             const userList: WhitelistedUser[] = [];
             querySnapshot.forEach((docSnap) => {
@@ -793,6 +823,12 @@ export const UsersManagement: React.FC = () => {
                     </div>
                 )}
             </div>
+
+            {/* READ-ONLY DISCLAIMER ACCEPTANCES TRACKING SECTION (Section 15) */}
+            <AdminDisclaimerAcceptancesSection
+                registeredUsers={users}
+                parentLoading={loading}
+            />
 
             {/* EDIT USER MODAL */}
             {editingUser && (

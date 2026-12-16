@@ -9,6 +9,8 @@ import { X, MapPin, Search, Database, AlertCircle, ChevronLeft, ShieldCheck, Tra
 import { useBioshield } from '../context/BioshieldContext';
 import { useAuth } from '../context/AuthContext';
 import { formatDate } from '../utils/dateFormatter';
+import { DisclaimerHomeCard } from './DisclaimerHomeCard';
+import { DISCLAIMER_LEGEND_CLARIFICATION } from '../utils/disclaimerCatalog';
 
 interface ManagerDashboardProps {
   samples: Sample[];
@@ -374,6 +376,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
         />
       </div>
 
+      {/* Horizontal Full-Width Disclaimer Card (Sections 2 & 3) */}
+      <DisclaimerHomeCard />
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Map Container */}
         <div className="lg:col-span-8 bg-white border border-slate-200 rounded-[32px] overflow-hidden shadow-sm h-[50vh] md:h-[700px] relative z-0 flex flex-col">
@@ -710,6 +715,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                 <span className="text-slate-600 font-bold text-sm">בתהליך בדיקה</span>
               </div>
             </div>
+            <p
+              className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 leading-relaxed"
+              data-testid="legend-disclaimer-note"
+            >
+              {DISCLAIMER_LEGEND_CLARIFICATION}
+            </p>
           </div>
 
           <div className="bg-gradient-to-br from-blue-600 to-indigo-700 rounded-[32px] p-8 text-white shadow-lg shadow-blue-100 relative overflow-hidden group">

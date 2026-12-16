@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { collection, query, orderBy, limit, getDocs, where, Timestamp, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import { LogEntry } from '../utils/logging';
+import { formatIsraelDateTime } from '../utils/disclaimerCatalog';
+import { IS_LOCAL_TEST_SANDBOX, getSandboxState, subscribeSandbox } from '../utils/devTestSandbox';
 import { Calendar, Filter, Download, Search, ShieldAlert, User, Clock, CheckCircle2, XCircle, FileSpreadsheet, Eye, Maximize2, Minimize2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -17,6 +19,14 @@ export const ActivityLogPage: React.FC = () => {
 
     useEffect(() => {
         setLoading(true);
+        if (IS_LOCAL_TEST_SANDBOX) {
+            const sync = () => {
+                setLogs([...getSandboxState().logs]);
+                setLoading(false);
+            };
+            sync();
+            return subscribeSandbox(sync);
+        }
         // Using onSnapshot for real-time updates
         const q = query(
             collection(db, 'activity_logs'),
@@ -93,10 +103,10 @@ export const ActivityLogPage: React.FC = () => {
     };
 
     const getActionColor = (action: string) => {
-        if (action.includes('DELETE') || action.includes('UNPUBLISH')) return 'bg-red-100 text-red-700 border-red-200';
+        if (action.includes('DELETE') || action.includes('UNPUBLISH') || action.includes('FAILED')) return 'bg-red-100 text-red-700 border-red-200';
         if (action.includes('UPDATE')) return 'bg-amber-100 text-amber-700 border-amber-200';
         if (action.includes('LOGIN')) return 'bg-blue-100 text-blue-700 border-blue-200';
-        if (action.includes('CREATE') || action.includes('ADD') || action.includes('PUBLISH_MAP')) return 'bg-green-100 text-green-700 border-green-200';
+        if (action.includes('CREATE') || action.includes('ADD') || action.includes('PUBLISH_MAP') || action === 'DISCLAIMER_ACCEPTED') return 'bg-green-100 text-green-700 border-green-200';
         return 'bg-slate-100 text-slate-700 border-slate-200';
     };
 
@@ -170,7 +180,16 @@ export const ActivityLogPage: React.FC = () => {
             fullName: 'שם מלא',
             occupation: 'עיסוק / תפקיד',
             company: 'חברה / ארגון',
-            phone: 'טלפון'
+            phone: 'טלפון',
+            DISCLAIMER_ACCEPTED: 'אישור הבהרה',
+            DISCLAIMER_ACCEPT_FAILED: 'ניסיון אישור הבהרה שנכשל',
+            disclaimerVersion: 'גרסת ההבהרה שאושרה',
+            acceptanceId: 'מזהה רשומת האישור',
+            eventId: 'מזהה אירוע',
+            userId: 'מזהה משתמש (UID)',
+            userEmail: 'אימייל משתמש',
+            userName: 'שם המשתמש בעת הפעולה',
+            executionStatus: 'מצב ביצוע הפעולה'
         };
         return dictionary[key] || key;
     };
@@ -375,7 +394,7 @@ export const ActivityLogPage: React.FC = () => {
                                     filteredLogs.map((log) => (
                                         <tr key={log.id} className="hover:bg-slate-50 transition-colors group align-top">
                                             <td className="px-6 py-4 text-slate-500 whitespace-nowrap" dir="ltr">
-                                                {new Date(log.timestamp).toLocaleString('he-IL')}
+                                                {formatIsraelDateTime(log.serverTimestamp || log.timestamp, { includeSeconds: true })}
                                             </td>
                                             <td className="px-6 py-4">
                                                 <div className="font-bold text-slate-700">{log.userName}</div>

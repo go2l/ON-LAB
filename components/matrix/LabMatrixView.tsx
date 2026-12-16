@@ -43,6 +43,9 @@ import {
   Sample,
   SensitivityTest,
 } from '../../types';
+import { useDisclaimer } from '../../context/DisclaimerContext';
+import { appendDisclaimerSheetToWorkbook } from '../../utils/disclaimerExcel';
+import { LabConcentrationNotice } from '../LabConcentrationNotice';
 import { useAuth } from '../../context/AuthContext';
 import {
   BAR_ILAN_ACTIVE_INGREDIENTS,
@@ -175,6 +178,7 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     assignedLab,
     canAccessLabMonitor,
   } = useAuth();
+  const { activeDisclaimer } = useDisclaimer();
 
   const isExposedToMatrix = useMemo(
     () => isUserExposedToLabMatrix(user?.email),
@@ -1304,8 +1308,12 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
     if (!activeLab) return;
     const aoa = buildExportAoA();
     const ws = XLSX.utils.aoa_to_sheet(aoa);
+    if (!ws['!views']) ws['!views'] = [];
+    ws['!views'].push({ rightToLeft: true });
     const wb = XLSX.utils.book_new();
+    wb.Workbook = { Views: [{ RTL: true }] };
     XLSX.utils.book_append_sheet(wb, ws, 'מטריצת תוצאות');
+    appendDisclaimerSheetToWorkbook(wb, activeDisclaimer);
     const labSlug = activeLabKey === 'bar_ilan' ? 'BarIlan' : 'Eden';
     const fileName = `ON-LAB_Matrix_${labSlug}_${new Date().toISOString().slice(0, 10)}.xlsx`;
     XLSX.writeFile(wb, fileName);
@@ -2439,6 +2447,9 @@ export const LabMatrixView: React.FC<LabMatrixViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Lab Test Concentrations Clarification Notice (Section 17) */}
+        <LabConcentrationNotice />
 
         {/* ACTIVE LOCK BY ANOTHER USER/WINDOW BANNER (Section 9) */}
         {otherHolderActiveLock && (

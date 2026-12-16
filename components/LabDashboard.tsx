@@ -36,6 +36,8 @@ import {
 } from '../utils/labLockService';
 import { BarIlanMaterialSelect } from './BarIlanMaterialSelect';
 import { LabMatrixView } from './matrix/LabMatrixView';
+import { LabConcentrationNotice } from './LabConcentrationNotice';
+import { IS_LOCAL_TEST_SANDBOX } from '../utils/devTestSandbox';
 import {
   Beaker,
   FlaskConical,
@@ -107,6 +109,12 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
   useEffect(() => {
     if (!isLabManager || !assignedLab) {
       setLabScopedSamples([]);
+      setScopedLoading(false);
+      return;
+    }
+
+    if (IS_LOCAL_TEST_SANDBOX) {
+      setLabScopedSamples(samples.filter((s) => isSameLab(s.lab, assignedLab)));
       setScopedLoading(false);
       return;
     }
@@ -1474,7 +1482,7 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                 <div className="space-y-10 animate-fade-in">
                   {/* Sensitivity Tests Module */}
                   <div className="bg-slate-50 p-6 md:p-8 rounded-[28px] border border-slate-100">
-                    <h4 className="text-lg font-extrabold text-slate-800 mb-6 flex items-center justify-between">
+                    <h4 className="text-lg font-extrabold text-slate-800 mb-4 flex items-center justify-between">
                       <span className="flex items-center">
                         <FlaskConical className="w-5 h-5 ml-3 text-blue-600" />
                         היסטוריית בדיקות רגישות
@@ -1483,6 +1491,8 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
                         {sensitivityTests.length} בדיקות
                       </span>
                     </h4>
+
+                    <LabConcentrationNotice className="mb-6" />
 
                     {/* Add/Edit Form */}
                     <div

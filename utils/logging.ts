@@ -1,11 +1,15 @@
 import { addDoc, collection } from 'firebase/firestore';
 import { db, auth } from '../firebaseConfig';
 import { onAuthStateChanged } from 'firebase/auth';
+import { IS_LOCAL_TEST_SANDBOX, getSandboxState } from './devTestSandbox';
 
 export interface LogEntry {
     id?: string;
+    eventId?: string;
     timestamp: string;
+    serverTimestamp?: any;
     userId: string;
+    userEmail?: string;
     userName?: string;
     action: string;
     details: Record<string, any>;
@@ -18,9 +22,23 @@ export const logActivity = async (
     details: Record<string, any> = {}
 ) => {
     try {
+        if (IS_LOCAL_TEST_SANDBOX) {
+            const s = getSandboxState();
+            if (!s.currentUser) return;
+            s.logs.unshift({
+                id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: new Date().toISOString(),
+                userId: s.currentUser.email || s.currentUser.uid,
+                userName: s.currentUser.displayName || 'Unknown',
+                action,
+                details,
+                userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'web',
+            });
+            return;
+        }
+
         let user = auth.currentUser;
 
-        // If user is null, wait a brief moment for auth state to resolve (handles race conditions on login/reload)
         // If user is null, wait a brief moment for auth state to resolve (handles race conditions on login/reload)
         if (!user) {
             user = await new Promise((resolve) => {
@@ -37,20 +55,7 @@ export const logActivity = async (
         }
 
         if (!user) {
-            console.warn(`[ActivityLog] Attempted to log '${action}' without authenticated user. Details:`, details);
-            // We might still want to log it as 'Anonymous' or 'System' if it helps debugging
-            // For now, adhere to security/privacy and return, or log with ID 'unknown'
-            const entry: Omit<LogEntry, 'id'> = {
-                timestamp: new Date().toISOString(),
-                userId: 'unknown',
-                userName: 'Anonymous / System',
-                action,
-                details,
-                userAgent: navigator.userAgent
-            };
-            addDoc(collection(db, 'activity_logs'), entry).catch(err => {
-                console.error('Failed to write activity log (anon):', err);
-            });
+            // Guests do not write to Firestore activity_logs (avoids unnecessary Firebase calls & unverified logs)
             return;
         }
 

@@ -38,6 +38,7 @@ import {
 } from './labLockService';
 import { getActiveSensitivityTests, normalizeDosageString, normalizeUnit } from './matrixEngine';
 import { logActivity } from './logging';
+import { IS_LOCAL_TEST_SANDBOX } from './devTestSandbox';
 
 const OWNER_EMAIL = 'ohad126@gmail.com';
 
@@ -150,6 +151,10 @@ export function subscribeToLabRounds(
   lab: string,
   onUpdate: (rounds: LabTestRound[]) => void
 ): () => void {
+  if (IS_LOCAL_TEST_SANDBOX) {
+    onUpdate([]);
+    return () => {};
+  }
   const labKey = getLabDocKey(lab);
   if (!labKey) {
     onUpdate([]);
@@ -1352,6 +1357,10 @@ export function subscribeToLatestLabSaveBatch(
   lab: string,
   onUpdate: (latestBatch: LabSaveBatch | null, partialBatch: LabSaveBatch | null) => void
 ): () => void {
+  if (IS_LOCAL_TEST_SANDBOX) {
+    onUpdate(null, null);
+    return () => {};
+  }
   const labKey = getLabDocKey(lab);
   if (!labKey) {
     onUpdate(null, null);
@@ -2004,6 +2013,10 @@ export function subscribeToLabAuditEvents(options: {
   onUpdate: (events: LabAuditEvent[]) => void;
 }): () => void {
   const { lab, isSystemAdmin, maxEvents = 300, onUpdate } = options;
+  if (IS_LOCAL_TEST_SANDBOX) {
+    onUpdate([]);
+    return () => {};
+  }
 
   let q;
   if (lab === 'ALL' && isSystemAdmin) {

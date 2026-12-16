@@ -28,6 +28,7 @@ import { formatDate } from '../utils/dateFormatter';
 import { CITIES } from '../cities';
 import { LAB_OPTIONS_LIST, formatLabDisplayName } from '../utils/labs';
 import { getActiveSensitivityTests } from '../utils/matrixEngine';
+import { LabConcentrationNotice } from './LabConcentrationNotice';
 
 const REGION_CENTERS = [
   { region: Region.ARAVA, lat: 30.2, lng: 35.1 },
@@ -676,10 +677,12 @@ export const SampleList: React.FC<SampleListProps> = ({ samples }) => {
 
                                         {/* Lab Results & Field Trials */}
                                         <div className="pt-6 border-t border-slate-200 mt-6">
-                                            <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
+                                            <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
                                                 <FlaskConical className="w-4 h-4 text-blue-600" />
                                                 תוצאות מעבדה וממצאים
                                             </h4>
+
+                                            <LabConcentrationNotice className="mb-5" />
                                             
                                             {/* 1. Sensitivity Tests (Active non-cancelled tests) */}
                                             <div className="mb-6">

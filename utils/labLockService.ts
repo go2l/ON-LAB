@@ -9,6 +9,7 @@ import { db } from '../firebaseConfig';
 import { LabAuditEvent, LabDocKey, LabEditLock } from '../types';
 import { getLabDocKey, normalizeLabName } from './labs';
 import { formatIsraelTimeOnly } from './matrixEngine';
+import { IS_LOCAL_TEST_SANDBOX } from './devTestSandbox';
 
 export const LOCK_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const LOCK_WARNING_MS = 2 * 60 * 1000; // Warn 2 minutes before inactivity expiry
@@ -81,6 +82,10 @@ export function subscribeToLabLock(
   onUpdate: (lock: LabEditLock | null) => void,
   onError?: (err: Error) => void
 ): () => void {
+  if (IS_LOCAL_TEST_SANDBOX) {
+    onUpdate(null);
+    return () => {};
+  }
   const labKey = getLabDocKey(lab);
   if (!labKey) {
     onUpdate(null);

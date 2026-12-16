@@ -4,6 +4,11 @@ import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebaseConfig';
 import { Sample } from '../types';
 import { isSameLab, LabIdentifier, normalizeLabName } from '../utils/labs';
+import {
+    IS_LOCAL_TEST_SANDBOX,
+    getSandboxState,
+    subscribeSandbox,
+} from '../utils/devTestSandbox';
 
 export type UserRole = 'sampler' | 'lab_admin' | 'system_admin' | null;
 
@@ -51,6 +56,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        if (IS_LOCAL_TEST_SANDBOX) {
+            const syncFromSandbox = () => {
+                const s = getSandboxState();
+                const cu = s.currentUser;
+                if (!cu) {
+                    setUser(null);
+                    setRole(null);
+                    setAssignedLab(null);
+                    setFullName(null);
+                    setLoading(false);
+                    return;
+                }
+                const emailKey = cu.email.trim().toLowerCase();
+                const isOwner = emailKey === 'ohad126@gmail.com';
+                const wl = s.whitelist[emailKey];
+                if (!wl && !isOwner) {
+                    setUser(null);
+                    setRole(null);
+                    setAssignedLab(null);
+                    setFullName(null);
+                    setLoading(false);
+                    return;
+                }
+                const effectiveRole: UserRole = isOwner ? 'system_admin' : (wl?.role || 'sampler');
+                const effectiveLab: LabIdentifier | null =
+                    effectiveRole === 'lab_admin' ? normalizeLabName(wl?.assignedLab) : null;
+                setUser(cu as unknown as User);
+                setRole(effectiveRole);
+                setAssignedLab(effectiveLab);
+                setFullName(wl?.fullName || cu.displayName || null);
+                setLoading(false);
+            };
+            syncFromSandbox();
+            return subscribeSandbox(syncFromSandbox);
+        }
+
         let whitelistUnsubscribe: (() => void) | null = null;
 
         const cleanupWhitelist = () => {
