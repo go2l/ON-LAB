@@ -217,9 +217,21 @@ const ClusterLayer: React.FC<{
 
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, results }) => {
   const navigate = useNavigate();
-  const { selectSample, deleteSample, updateSample } = useBioshield();
-  const { isSystemAdmin, isFieldSampler, canManageSample, canViewSampleInList } = useAuth();
+  const { samples: privateAuthorizedSamples, selectSample, deleteSample, updateSample } = useBioshield();
+  const { isSystemAdmin, canManageSample, canViewSampleInList } = useAuth();
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
+
+  const authorizedPrivateById = useMemo(
+    () => new Map(privateAuthorizedSamples.map((s) => [s.id, s])),
+    [privateAuthorizedSamples]
+  );
+
+  // Enrich only the currently selected map card with authorized private details (if the signed-in user has authorization for that sample)
+  const effectiveSelectedSample = useMemo(() => {
+    if (!selectedSample) return null;
+    const authDoc = authorizedPrivateById.get(selectedSample.id);
+    return authDoc ? { ...selectedSample, ...authDoc } : selectedSample;
+  }, [selectedSample, authorizedPrivateById]);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPathogen, setFilterPathogen] = useState('ALL');
 
@@ -271,18 +283,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
   }, [selectedSample?.id]);
 
   const handleStartEdit = () => {
-    if (selectedSample) {
-      setEditFormData({ ...selectedSample });
+    if (effectiveSelectedSample) {
+      setEditFormData({ ...effectiveSelectedSample });
       setIsEditing(true);
     }
   };
 
   const handleSaveEdit = async () => {
-    if (selectedSample && updateSample) {
+    if (effectiveSelectedSample && updateSample) {
       try {
-        await updateSample(selectedSample.id, editFormData);
+        await updateSample(effectiveSelectedSample.id, editFormData);
         // Update local selectedSample to match new data so UI reflects changes immediately
-        setSelectedSample({ ...selectedSample, ...editFormData } as Sample);
+        setSelectedSample({ ...effectiveSelectedSample, ...editFormData } as Sample);
         setIsEditing(false);
         alert('עודכן בהצלחה');
       } catch (e) {
@@ -292,7 +304,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
   };
 
   const handleAddPesticide = async () => {
-    if (!selectedSample || !updateSample) return;
+    if (!effectiveSelectedSample || !updateSample) return;
     if (!newPesticide.material || !newPesticide.dosage) {
       alert('חובה למלא שם חומר ומינון');
       return;
@@ -306,12 +318,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
       date: newPesticide.date || new Date().toISOString()
     };
 
-    const updatedHistory = [...(selectedSample.pesticideHistory || []), treatment];
+    const updatedHistory = [...(effectiveSelectedSample.pesticideHistory || []), treatment];
 
     try {
-      await updateSample(selectedSample.id, { pesticideHistory: updatedHistory });
+      await updateSample(effectiveSelectedSample.id, { pesticideHistory: updatedHistory });
       // Update local state
-      setSelectedSample({ ...selectedSample, pesticideHistory: updatedHistory });
+      setSelectedSample({ ...effectiveSelectedSample, pesticideHistory: updatedHistory });
       // Reset form
       setNewPesticide({
         material: '',
@@ -325,13 +337,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
   };
 
   const handleDeletePesticide = async (treatmentId: string) => {
-    if (!selectedSample || !updateSample) return;
+    if (!effectiveSelectedSample || !updateSample) return;
     if (!window.confirm('האם למחוק טיפול זה?')) return;
 
-    const updatedHistory = selectedSample.pesticideHistory?.filter(t => t.id !== treatmentId) || [];
+    const updatedHistory = effectiveSelectedSample.pesticideHistory?.filter(t => t.id !== treatmentId) || [];
     try {
-      await updateSample(selectedSample.id, { pesticideHistory: updatedHistory });
-      setSelectedSample({ ...selectedSample, pesticideHistory: updatedHistory });
+      await updateSample(effectiveSelectedSample.id, { pesticideHistory: updatedHistory });
+      setSelectedSample({ ...effectiveSelectedSample, pesticideHistory: updatedHistory });
     } catch (e) {
       alert('שגיאה במחיקת טיפול: ' + e);
     }
@@ -458,12 +470,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
             <ClusterLayer
               samples={filteredSamples}
               results={results}
-              selectedSample={selectedSample}
+              selectedSample={effectiveSelectedSample}
               setSelectedSample={setSelectedSample}
               deleteSample={deleteSample}
               isAdmin={isSystemAdmin}
               onSelectSampleDetail={(s) => {
-                if (!isFieldSampler || canViewSampleInList(s)) {
+                const authSample = authorizedPrivateById.get(s.id);
+                if (authSample && canViewSampleInList(authSample)) {
                   selectSample(s.id);
                   navigate('/sample-list');
                 }
@@ -473,13 +486,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
 
           </MapContainer>
 
-          {selectedSample && (
+          {effectiveSelectedSample && (
             <div className="absolute bottom-6 right-6 left-6 md:left-auto md:w-96 bg-white p-6 rounded-3xl border border-slate-200 shadow-2xl animate-fade-in z-[1000] overflow-hidden max-h-[calc(100%-3rem)] overflow-y-auto scrollbar-thin">
-              <div className="absolute top-0 right-0 left-0 h-1.5" style={{ backgroundColor: results[selectedSample.id] && getWorstResistance(results[selectedSample.id]) ? RESISTANCE_COLORS[getWorstResistance(results[selectedSample.id])!] : '#cbd5e1' }}></div>
+              <div className="absolute top-0 right-0 left-0 h-1.5" style={{ backgroundColor: results[effectiveSelectedSample.id] && getWorstResistance(results[effectiveSelectedSample.id]) ? RESISTANCE_COLORS[getWorstResistance(results[effectiveSelectedSample.id])!] : '#cbd5e1' }}></div>
               <div className="flex justify-between items-start gap-2 mb-6">
                 <div className="min-w-0 flex-1">
-                  <h4 className="font-black text-xl text-slate-800 truncate">{selectedSample.internalId}</h4>
-                  <p className="text-sm font-bold text-blue-600 truncate">{selectedSample.region}</p>
+                  <h4 className="font-black text-xl text-slate-800 truncate">{effectiveSelectedSample.internalId}</h4>
+                  <p className="text-sm font-bold text-blue-600 truncate">{effectiveSelectedSample.region}</p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   {isSystemAdmin ? (
@@ -505,7 +518,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                         <button
                           onClick={() => {
                             if (window.confirm('Are you sure you want to delete this sample?')) {
-                              deleteSample(selectedSample.id);
+                              deleteSample(effectiveSelectedSample.id);
                               setSelectedSample(null);
                             }
                           }}
@@ -580,15 +593,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                   </div>
                 ) : (
                   <>
-                    <DetailRow label="סוג גידול" value={selectedSample.crop} />
-                    <DetailRow label="פתוגן מטרה" value={selectedSample.pathogen} />
-                    <DetailRow label="תאריך דגימה" value={formatDate(selectedSample.date)} />
-                    <DetailRow label="סטטוס דגימה" value={selectedSample.labStatus || 'פעילה'} />
+                    <DetailRow label="סוג גידול" value={effectiveSelectedSample.crop} />
+                    <DetailRow label="פתוגן מטרה" value={effectiveSelectedSample.pathogen} />
+                    <DetailRow label="תאריך דגימה" value={formatDate(effectiveSelectedSample.date)} />
+                    <DetailRow label="סטטוס דגימה" value={effectiveSelectedSample.labStatus || 'פעילה'} />
                   </>
                 )}
 
                 {/* Pesticide History - System Admin or Authorized Lab Manager for this sample */}
-                {(isSystemAdmin || canManageSample(selectedSample)) && (
+                {(isSystemAdmin || canManageSample(effectiveSelectedSample)) && (
                   <div className="pt-4 border-t border-slate-100">
                     <h5 className="font-bold text-slate-700 mb-3 flex items-center">
                       <SprayCan className="w-4 h-4 ml-2 text-green-600" />
@@ -597,8 +610,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
 
                     {/* List */}
                     <div className="space-y-2 mb-4">
-                      {selectedSample.pesticideHistory && selectedSample.pesticideHistory.length > 0 ? (
-                        selectedSample.pesticideHistory.map(ph => (
+                      {effectiveSelectedSample.pesticideHistory && effectiveSelectedSample.pesticideHistory.length > 0 ? (
+                        effectiveSelectedSample.pesticideHistory.map(ph => (
                           <div key={ph.id} className="bg-green-50/50 p-2 rounded-lg border border-green-100 flex justify-between items-center group">
                             <div>
                               <div className="font-bold text-slate-700 text-sm flex flex-wrap items-center gap-1.5">
@@ -658,9 +671,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
                 <div className="pt-4 border-t border-slate-100">
                   <span className="text-sm font-bold text-slate-500 block mb-2">תוצאות בדיקה:</span>
                   <div className="space-y-2">
-                    {results[selectedSample.id] && results[selectedSample.id].filter(t => t.published).length > 0 ? (
+                    {results[effectiveSelectedSample.id] && results[effectiveSelectedSample.id].filter(t => t.published).length > 0 ? (
                       <>
-                        {results[selectedSample.id].filter(t => t.published).map((test, idx) => (
+                        {results[effectiveSelectedSample.id].filter(t => t.published).map((test, idx) => (
                           <div key={idx} className="bg-slate-50 p-3 rounded-xl border border-slate-100 flex flex-col gap-2">
                             <div className="flex justify-between items-start gap-2">
                               <div className="min-w-0 flex-1">
@@ -707,13 +720,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ samples, res
 
               </div>
 
-              {(!isFieldSampler || canViewSampleInList(selectedSample)) && (
+              {authorizedPrivateById.has(effectiveSelectedSample.id) && (
                 <button
                   onClick={() => {
-                    if (selectedSample) {
-                      selectSample(selectedSample.id);
-                      navigate('/sample-list');
-                    }
+                    selectSample(effectiveSelectedSample.id);
+                    navigate('/sample-list');
                   }}
                   className="w-full bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-600 font-bold py-3 px-4 rounded-xl transition-all flex items-center justify-center text-sm border border-slate-100">
                   צפייה בדו״ח מפורט

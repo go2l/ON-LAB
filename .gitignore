@@ -27,5 +27,11 @@ dist-ssr
 desktop.ini
 **/desktop.ini
 
-# Scratch files
+# Scratch & Backup files (NEVER commit PII backups or temporary scripts)
 scratch/
+backups/
+*Backup*.json
+*.bak
+.firebase/
+firestore-debug.log
+firebase-debug.log

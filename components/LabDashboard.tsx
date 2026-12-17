@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { db } from '../firebaseConfig';
 import {
   Sample,
   ResistanceCategory,
@@ -21,7 +19,6 @@ import {
   LabIdentifier,
   formatLabDisplayName,
   getBarIlanDefaultDosage,
-  getLabQueryVariants,
   isBarIlanPresetMaterial,
   isKnownLab,
   isSameLab,
@@ -104,61 +101,20 @@ export const LabDashboard: React.FC<LabDashboardProps> = ({
 
   const actorDisplayName = (fullName && fullName.trim()) || user?.email || 'חוקר מעבדה';
 
-  // Scoped Firestore subscription for Lab Managers so Lab Monitor strictly queries only their assigned lab
-  const [labScopedSamples, setLabScopedSamples] = useState<Sample[]>([]);
-  const [scopedLoading, setScopedLoading] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!isLabManager || !assignedLab) {
-      setLabScopedSamples([]);
-      setScopedLoading(false);
-      return;
-    }
-
-    if (IS_LOCAL_TEST_SANDBOX) {
-      setLabScopedSamples(samples.filter((s) => isSameLab(s.lab, assignedLab)));
-      setScopedLoading(false);
-      return;
-    }
-
-    const variants = getLabQueryVariants(assignedLab);
-    if (variants.length === 0) {
-      setLabScopedSamples([]);
-      return;
-    }
-
-    setScopedLoading(true);
-    const q = query(collection(db, 'samples'), where('lab', 'in', variants));
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const docs: Sample[] = snapshot.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Sample, 'id'>) } as Sample))
-          .filter((s) => isSameLab(s.lab, assignedLab));
-        setLabScopedSamples(docs);
-        setScopedLoading(false);
-      },
-      (err) => {
-        console.error('Error loading lab-scoped samples:', err);
-        setScopedLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [isLabManager, assignedLab]);
-
-  // Base authorized dataset for this user in Lab Monitor
+  // Base authorized dataset for this user in Lab Monitor:
+  // - `system_admin`: all samples.
+  // - `lab_admin`: STRICTLY samples assigned to their `assignedLab` (samples they created or co-sampled
+  //   that were sent to ANOTHER lab appear in SampleList read-only, NEVER in Lab Monitor!).
   const authorizedSamples = useMemo<Sample[]>(() => {
     if (isSystemAdmin) {
       return samples;
     }
     if (isLabManager && assignedLab) {
-      // Combine real-time scoped listener (primary) with strict lab equality filter (defense-in-depth)
-      const source = labScopedSamples.length > 0 || !scopedLoading ? labScopedSamples : samples;
-      return source.filter((s) => isSameLab(s.lab, assignedLab));
+      return samples.filter((s) => isSameLab(s.lab, assignedLab));
     }
     return [];
-  }, [isSystemAdmin, isLabManager, assignedLab, labScopedSamples, scopedLoading, samples]);
+  }, [isSystemAdmin, isLabManager, assignedLab, samples]);
+  const scopedLoading = false;
 
   const [selectedSample, setSelectedSample] = useState<Sample | null>(null);
   const canViewMatrix = canAccessLabMatrix;

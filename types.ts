@@ -150,6 +150,40 @@ export interface Sample {
   editSource?: 'MATRIX' | 'MANUAL_FORM' | null;
 }
 
+/**
+ * Lab-internal protected companion document (`sample_lab_internal/{sampleId}`).
+ * Read/write restricted strictly at the Firestore Rules level to System Admin
+ * and the Lab Manager of the sample's assigned lab (`isLabManagerForLab(lab)`).
+ * NEVER downloaded by field samplers or managers of other labs.
+ */
+export interface SampleLabInternalDoc {
+  sampleId: string;
+  internalId: string;
+  lab: string;
+  history: SampleEvent[];
+  fieldTrials: FieldTrialTest[];
+  cancelledResults: SensitivityTest[];
+  isolates: SampleIsolate[];
+  resultsRevision: number;
+  testServerMeta: Record<string, TestServerTimestampMeta>;
+  lastLockToken: string | null;
+  editSource: 'MATRIX' | 'MANUAL_FORM' | null;
+  updatedAt?: any;
+}
+
+/**
+ * Atomic per-series sample ID counter (`sample_counters/{prefix}` where prefix in 'B' | 'P' | 'A').
+ * Guarantees monotonic unique `internalId` allocation without exposing all `samples` to samplers.
+ */
+export interface SampleSeriesCounterDoc {
+  prefix: 'B' | 'P' | 'A';
+  lastNumber: number;
+  lastSampleId: string | null;
+  lastInternalId: string | null;
+  updatedAt: any;
+  updatedByUid: string;
+}
+
 export interface Isolate {
   id: string;
   sampleId: string;

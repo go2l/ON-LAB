@@ -24,6 +24,8 @@ function AppRoutes() {
   const {
     samples,
     results,
+    publicMapSamples,
+    publicMapResults,
     addSample,
     updateStatus,
     addResult
@@ -69,7 +71,7 @@ function AppRoutes() {
                     <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-blue-500"></div>
                   </div>
                 }>
-                  <ManagerDashboard samples={samples} results={results} />
+                  <ManagerDashboard samples={publicMapSamples} results={publicMapResults} />
                 </React.Suspense>
               } />
               <Route path="/login" element={<LoginPage />} />

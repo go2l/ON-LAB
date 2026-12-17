@@ -2,8 +2,20 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // =========================================================================
+    // 1. Authentication, Google Sign-In Provider & Whitelist Fail-Closed Helpers
+    // =========================================================================
+
+    function isGoogleVerifiedAuth() {
+      return request.auth != null &&
+        request.auth.token.email != null &&
+        request.auth.token.email_verified == true &&
+        'firebase' in request.auth.token &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
     function isAuthenticated() {
-      return request.auth != null && request.auth.token.email != null;
+      return isGoogleVerifiedAuth();
     }
 
     function userEmail() {
@@ -12,69 +24,96 @@ service cloud.firestore {
 
     function hasWhitelistDoc() {
       return isAuthenticated() &&
-        exists(/databases/$(database)/documents/whitelist/$(userEmail()));
+        get(/databases/$(database)/documents/whitelist/$(userEmail())) != null;
     }
 
     function whitelistData() {
       return get(/databases/$(database)/documents/whitelist/$(userEmail())).data;
     }
 
-    function isRegisteredWhitelistedUser() {
-      return hasWhitelistDoc();
+    // Backward-compatible active check: existing whitelist docs without `active` remain active;
+    // explicit `active == false` immediately blocks access without deleting historical metadata.
+    function isWhitelistMapActive(wl) {
+      return !('active' in wl) || wl.active == true;
     }
 
-    // System Admin: Controlled strictly via server whitelist (no hardcoded email)
+    function isValidWhitelistMapRole(wl) {
+      return isWhitelistMapActive(wl) &&
+        'role' in wl &&
+        wl.role in ['sampler', 'lab_admin', 'system_admin'];
+    }
+
+    function isValidWhitelistRole() {
+      return hasWhitelistDoc() && isValidWhitelistMapRole(whitelistData());
+    }
+
+    function isRegisteredWhitelistedUser() {
+      return isValidWhitelistRole();
+    }
+
+    // System Admin: Controlled strictly via server whitelist (fail-closed)
     function isSystemAdmin() {
-      return hasWhitelistDoc() && whitelistData().role == 'system_admin';
+      return hasWhitelistDoc() &&
+        isValidWhitelistMapRole(whitelistData()) &&
+        whitelistData().role == 'system_admin';
     }
 
     // Lab Results Matrix access: Controlled via server whitelist `canAccessMatrix` flag
     function canUseLabMatrix() {
+      let wl = whitelistData();
       return hasWhitelistDoc() &&
-        'canAccessMatrix' in whitelistData() &&
-        whitelistData().canAccessMatrix == true;
+        isValidWhitelistMapRole(wl) &&
+        'canAccessMatrix' in wl &&
+        wl.canAccessMatrix == true;
     }
 
     // =========================================================================
-    // Disclaimer Versioning & Server-Enforced User Acceptance Helpers
+    // 2. Disclaimer Versioning & Server-Enforced User Acceptance Helpers
+    //    (Zero circular lockouts: disclaimer_config, disclaimer_versions, own
+    //     whitelist doc, own users doc, and disclaimer_acceptances create do NOT
+    //     require prior disclaimer acceptance!)
     // =========================================================================
 
     function currentDisclaimerVersion() {
-      return exists(/databases/$(database)/documents/disclaimer_config/current)
-        ? get(/databases/$(database)/documents/disclaimer_config/current).data.activeVersion
+      let cfg = get(/databases/$(database)/documents/disclaimer_config/current);
+      return cfg != null && 'activeVersion' in cfg.data
+        ? cfg.data.activeVersion
         : '1.0';
     }
 
     function isPublishedDisclaimerVersion(ver) {
+      let verDoc = get(/databases/$(database)/documents/disclaimer_versions/$(ver));
       return ver is string && ver.size() > 0 && ver.size() <= 32 && (
-        (
-          exists(/databases/$(database)/documents/disclaimer_versions/$(ver)) &&
-          get(/databases/$(database)/documents/disclaimer_versions/$(ver)).data.status == 'active'
-        ) || (
-          !exists(/databases/$(database)/documents/disclaimer_config/current) &&
+        (verDoc != null && verDoc.data.status == 'active') || (
+          get(/databases/$(database)/documents/disclaimer_config/current) == null &&
           ver == '1.0'
         )
       );
     }
 
-    function hasAcceptedActiveDisclaimer() {
+    function hasAcceptedDisclaimerForUid(uid) {
       let activeVer = currentDisclaimerVersion();
-      let acceptanceDocId = request.auth.uid + '_' + activeVer;
-      return isAuthenticated() &&
-        exists(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)) &&
-        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.accepted == true &&
-        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.userId == request.auth.uid &&
-        get(/databases/$(database)/documents/disclaimer_acceptances/$(acceptanceDocId)).data.disclaimerVersion == activeVer;
+      let acc = get(/databases/$(database)/documents/disclaimer_acceptances/$(uid + '_' + activeVer));
+      return acc != null &&
+        acc.data.accepted == true &&
+        acc.data.userId == uid &&
+        acc.data.disclaimerVersion == activeVer;
+    }
+
+    function hasAcceptedActiveDisclaimer() {
+      return isAuthenticated() && hasAcceptedDisclaimerForUid(request.auth.uid);
     }
 
     function isTrustedUserName(nameVal) {
+      let wl = whitelistData();
       return nameVal is string && nameVal.size() > 0 && nameVal.size() <= 200 && (
         (
           hasWhitelistDoc() &&
-          'fullName' in whitelistData() &&
-          whitelistData().fullName is string &&
-          whitelistData().fullName.trim().size() > 0 &&
-          nameVal == whitelistData().fullName.trim()
+          isWhitelistMapActive(wl) &&
+          'fullName' in wl &&
+          wl.fullName is string &&
+          wl.fullName.trim().size() > 0 &&
+          nameVal == wl.fullName.trim()
         ) ||
         (
           'name' in request.auth.token &&
@@ -87,6 +126,10 @@ service cloud.firestore {
       );
     }
 
+    // =========================================================================
+    // 3. Lab Normalization, Role & Ownership Helpers
+    // =========================================================================
+
     // Normalize dash variations ('—', '–', '-') without guessing missing/unknown values
     function normalizeLab(labVal) {
       return labVal is string
@@ -94,83 +137,182 @@ service cloud.firestore {
         : '';
     }
 
+    function isCanonicalKnownLab(normLab) {
+      return normLab == 'בר אילן - יריב בן נעים' ||
+             normLab == 'תחנת עדן - נדב ניצן';
+    }
+
     function isValidKnownLab(labVal) {
-      return normalizeLab(labVal) == 'בר אילן - יריב בן נעים' ||
-             normalizeLab(labVal) == 'תחנת עדן - נדב ניצן';
+      return isCanonicalKnownLab(normalizeLab(labVal));
     }
 
     function labKeyForLab(labVal) {
-      return normalizeLab(labVal) == 'בר אילן - יריב בן נעים'
+      let n = normalizeLab(labVal);
+      return n == 'בר אילן - יריב בן נעים'
         ? 'bar_ilan'
-        : (normalizeLab(labVal) == 'תחנת עדן - נדב ניצן' ? 'eden' : '');
+        : (n == 'תחנת עדן - נדב ניצן' ? 'eden' : '');
     }
 
-    // Lab Manager: Restricted strictly to their assignedLab
-    function isLabManager() {
-      return hasWhitelistDoc() && whitelistData().role == 'lab_admin';
-    }
-
-    function getUserAssignedLab() {
-      return (hasWhitelistDoc() && 'assignedLab' in whitelistData() && whitelistData().assignedLab is string)
-        ? normalizeLab(whitelistData().assignedLab)
+    function assignedLabFromWhitelistMap(wl) {
+      return ('assignedLab' in wl && wl.assignedLab is string)
+        ? normalizeLab(wl.assignedLab)
         : '';
     }
 
-    // Verifies BOTH the user's currently assigned lab AND the sample's assigned lab
-    function isLabManagerForLab(sampleLab) {
-      return isLabManager() &&
-        isValidKnownLab(getUserAssignedLab()) &&
+    function isLabManagerMapForSampleLab(wl, sampleLab) {
+      let userLab = assignedLabFromWhitelistMap(wl);
+      let sLab = normalizeLab(sampleLab);
+      return wl.role == 'lab_admin' &&
+        isCanonicalKnownLab(userLab) &&
         sampleLab is string &&
-        isValidKnownLab(sampleLab) &&
-        normalizeLab(sampleLab) == getUserAssignedLab();
+        isCanonicalKnownLab(sLab) &&
+        sLab == userLab;
+    }
+
+    // Verifies BOTH the user's currently assigned lab AND the sample's assigned lab (fail-closed if missing/invalid)
+    function isLabManagerForLab(sampleLab) {
+      return hasWhitelistDoc() &&
+        isValidWhitelistMapRole(whitelistData()) &&
+        isLabManagerMapForSampleLab(whitelistData(), sampleLab);
     }
 
     function isAuthorizedForLabKey(labKey) {
-      return isSystemAdmin() || (
-        isLabManager() && (
-          (labKey == 'bar_ilan' && getUserAssignedLab() == 'בר אילן - יריב בן נעים') ||
-          (labKey == 'eden' && getUserAssignedLab() == 'תחנת עדן - נדב ניצן')
+      let wl = whitelistData();
+      let uLab = assignedLabFromWhitelistMap(wl);
+      return hasWhitelistDoc() &&
+        isValidWhitelistMapRole(wl) && (
+          wl.role == 'system_admin' || (
+            wl.role == 'lab_admin' && (
+              (labKey == 'bar_ilan' && uLab == 'בר אילן - יריב בן נעים') ||
+              (labKey == 'eden' && uLab == 'תחנת עדן - נדב ניצן')
+            )
+          )
+        );
+    }
+
+    // Authenticated whitelisted users allowed to submit field samples (strict fail-closed role check)
+    function isSamplerOrAbove() {
+      return isValidWhitelistRole();
+    }
+
+    // Ownership & verified co-sampler sharing checks on a sample document:
+    function isSampleCreator(sampleData) {
+      return 'createdByUid' in sampleData &&
+        sampleData.createdByUid is string &&
+        sampleData.createdByUid == request.auth.uid;
+    }
+
+    function isSharedCoSampler(sampleData) {
+      return 'additionalCollectorEmail' in sampleData &&
+        sampleData.additionalCollectorEmail is string &&
+        sampleData.additionalCollectorEmail.size() > 0 &&
+        sampleData.additionalCollectorEmail.lower() == userEmail();
+    }
+
+    function canReadSampleData(sampleData) {
+      let wl = whitelistData();
+      return hasWhitelistDoc() &&
+        isValidWhitelistMapRole(wl) &&
+        hasAcceptedDisclaimerForUid(request.auth.uid) && (
+          wl.role == 'system_admin' ||
+          isSampleCreator(sampleData) ||
+          isSharedCoSampler(sampleData) ||
+          isLabManagerMapForSampleLab(wl, sampleData.lab)
+        );
+    }
+
+    // =========================================================================
+    // 4. Atomic Sample Series Counter & Public Map Projection Helpers
+    // =========================================================================
+
+    function expectedSeriesPrefix(pathogen) {
+      return pathogen is string && pathogen.matches('.*Podosphaera.*')
+        ? 'P'
+        : (pathogen is string && pathogen.matches('.*Alternaria.*') ? 'A' : 'B');
+    }
+
+    function isValidSeriesInternalId(prefix, num, internalId) {
+      return internalId is string && (
+        (
+          num >= 1 && num < 10 &&
+          internalId.matches('^' + prefix + '00[1-9]$') &&
+          int(internalId[3:4]) == num
+        ) || (
+          num >= 10 && num < 100 &&
+          internalId.matches('^' + prefix + '0[1-9][0-9]$') &&
+          int(internalId[2:4]) == num
+        ) || (
+          num >= 100 &&
+          internalId.matches('^' + prefix + '[1-9][0-9]{2,}$') &&
+          int(internalId[1:internalId.size()]) == num
         )
       );
+    }
+
+    // Verifies that creating `samples/{sampleId}` atomically allocated its exact `internalId` from `sample_counters/{prefix}`
+    function hasValidAtomicCounterAllocation(sampleId, sampleData) {
+      let pfx = expectedSeriesPrefix(sampleData.pathogen);
+      return exists(/databases/$(database)/documents/sample_counters/$(pfx)) &&
+        existsAfter(/databases/$(database)/documents/sample_counters/$(pfx)) &&
+        getAfter(/databases/$(database)/documents/sample_counters/$(pfx)).data.lastSampleId == sampleId &&
+        getAfter(/databases/$(database)/documents/sample_counters/$(pfx)).data.lastInternalId == sampleData.internalId &&
+        isValidSeriesInternalId(pfx, getAfter(/databases/$(database)/documents/sample_counters/$(pfx)).data.lastNumber, sampleData.internalId) &&
+        getAfter(/databases/$(database)/documents/sample_counters/$(pfx)).data.lastNumber == get(/databases/$(database)/documents/sample_counters/$(pfx)).data.lastNumber + 1;
     }
 
     // Server-enforced 10-minute TTL edit lock check (100% server clock via request.time & heartbeatAt)
+    function hasActiveServerLockForKey(labKey) {
+      let lkDoc = get(/databases/$(database)/documents/lab_locks/$(labKey));
+      return lkDoc != null &&
+        lkDoc.data.isActive == true &&
+        request.time < lkDoc.data.heartbeatAt + duration.value(10, 'm');
+    }
+
     function hasActiveServerLock(labKey) {
+      return labKey != '' && hasActiveServerLockForKey(labKey);
+    }
+
+    function holdsActiveServerLockForKey(labKey, lockTokenVal) {
+      let lkDoc = get(/databases/$(database)/documents/lab_locks/$(labKey));
+      return lkDoc != null &&
+        lkDoc.data.isActive == true &&
+        request.time < lkDoc.data.heartbeatAt + duration.value(10, 'm') &&
+        lkDoc.data.holderUid == request.auth.uid &&
+        lockTokenVal is string &&
+        lockTokenVal == lkDoc.data.lockToken;
+    }
+
+    function holdsActiveServerLock(labKey, lockTokenVal) {
       return labKey != '' &&
-        exists(/databases/$(database)/documents/lab_locks/$(labKey)) &&
-        get(/databases/$(database)/documents/lab_locks/$(labKey)).data.isActive == true &&
-        request.time < get(/databases/$(database)/documents/lab_locks/$(labKey)).data.heartbeatAt + duration.value(10, 'm');
+        canUseLabMatrix() &&
+        holdsActiveServerLockForKey(labKey, lockTokenVal);
     }
 
-    function holdsActiveServerLock(labKey) {
-      return canUseLabMatrix() &&
-        hasActiveServerLock(labKey) &&
-        get(/databases/$(database)/documents/lab_locks/$(labKey)).data.holderUid == request.auth.uid &&
-        'lastLockToken' in request.resource.data &&
-        request.resource.data.lastLockToken == get(/databases/$(database)/documents/lab_locks/$(labKey)).data.lockToken;
-    }
-
-    // Enforces coordination between Matrix Lock and Manual UI saves (even for System Admin unless lock is taken over)
-    function passesLabLockCoordination(existingData) {
+    // Coordinates Matrix Lock vs Manual Form saves using either companion `sample_lab_internal` or legacy fields
+    function passesSampleUpdateLockCoordination(sampleId, existingData) {
       let lk = labKeyForLab(existingData.lab);
       let diffKeys = request.resource.data.diff(existingData).affectedKeys();
-      let isMatrixWrite = 'editSource' in request.resource.data && request.resource.data.editSource == 'MATRIX';
       let touchesResultsOrIsolates = diffKeys.hasAny(['results', 'isolates']);
+      let internalAfterDoc = getAfter(/databases/$(database)/documents/sample_lab_internal/$(sampleId));
+      let internalAfter = internalAfterDoc != null
+        ? internalAfterDoc.data
+        : {};
+      let isMatrixWrite =
+        (
+          'updatedAt' in internalAfter &&
+          internalAfter.updatedAt == request.time &&
+          'editSource' in internalAfter &&
+          internalAfter.editSource == 'MATRIX'
+        ) ||
+        ('editSource' in request.resource.data && request.resource.data.editSource == 'MATRIX');
+      let tokenToVerify =
+        ('lastLockToken' in internalAfter && internalAfter.lastLockToken is string)
+          ? internalAfter.lastLockToken
+          : ('lastLockToken' in request.resource.data ? request.resource.data.lastLockToken : null);
 
       return isMatrixWrite
-        ? holdsActiveServerLock(lk)
+        ? holdsActiveServerLock(lk, tokenToVerify)
         : (!touchesResultsOrIsolates || !hasActiveServerLock(lk));
-    }
-
-    // Authenticated whitelisted users allowed to submit field samples
-    function isSamplerOrAbove() {
-      return isSystemAdmin() || (
-        hasWhitelistDoc() && (
-          whitelistData().role == 'sampler' ||
-          whitelistData().role == 'lab_admin' ||
-          whitelistData().role == 'system_admin'
-        )
-      );
     }
 
     // Strict schema validator for `public_map_samples` — structurally blocks any PII or unpublished fields
@@ -200,8 +342,21 @@ service cloud.firestore {
         data.results is list;
     }
 
+    // Ensures public map projection fields match the authoritative `samples/{sampleId}` document 1-to-1
+    function matchesSourceSampleForPublicMap(pubData, srcSample) {
+      return pubData.internalId == srcSample.internalId &&
+        pubData.date == srcSample.date &&
+        pubData.region == srcSample.region &&
+        pubData.crop == srcSample.crop &&
+        pubData.pathogen == srcSample.pathogen &&
+        pubData.coordinates.lat == srcSample.coordinates.lat &&
+        pubData.coordinates.lng == srcSample.coordinates.lng &&
+        srcSample.isArchived == false &&
+        (!('labStatus' in srcSample) || srcSample.labStatus != 'נהרסה');
+    }
+
     // =========================================================================
-    // Disclaimer Config, Immutable Versions & User Acceptances Collections
+    // 5. Disclaimer Config, Immutable Versions & User Acceptances Collections
     // =========================================================================
 
     match /disclaimer_config/{configId} {
@@ -231,7 +386,6 @@ service cloud.firestore {
         request.resource.data.paragraphs.size() > 0 &&
         request.resource.data.status in ['active', 'historical'] &&
         request.resource.data.createdAt == request.time;
-      // Immutable content: published version text/title/version can NEVER be edited retroactively; only status can transition
       allow update: if isSystemAdmin() &&
         hasAcceptedActiveDisclaimer() &&
         request.resource.data.version == resource.data.version &&
@@ -247,7 +401,7 @@ service cloud.firestore {
     }
 
     match /disclaimer_acceptances/{acceptanceId} {
-      // No public read. User can read only their own acceptance(s); System Admin (after accepting) can read all.
+      // User can read their own acceptance BEFORE accepting (needed for bootstrap check without circular lockout!)
       allow get: if isAuthenticated() && (
         (isSystemAdmin() && hasAcceptedActiveDisclaimer()) ||
         (
@@ -260,7 +414,7 @@ service cloud.firestore {
         (isSystemAdmin() && hasAcceptedActiveDisclaimer()) ||
         resource.data.userId == request.auth.uid
       );
-      // Strict self-only creation with server timestamp, active published version, trusted name, and atomic audit log
+      // Self-only creation with server timestamp, active published version, trusted name, and atomic audit log
       allow create: if isAuthenticated() &&
         isRegisteredWhitelistedUser() &&
         request.resource.data.keys().hasOnly([
@@ -284,11 +438,13 @@ service cloud.firestore {
         request.resource.data.accepted == true &&
         request.resource.data.acceptanceSource == 'registered_user' &&
         existsAfter(/databases/$(database)/documents/activity_logs/$('disclaimer_accept_' + acceptanceId));
-      // Historical & current acceptances are strictly immutable from client permissions
       allow update, delete: if false;
     }
 
-    // Whitelist Collection (own doc readable pre-acceptance for auth/name bootstrap; protected owner doc cannot be deleted/demoted):
+    // =========================================================================
+    // 6. Whitelist & Users Metadata (Pre-acceptance self-read preserved!)
+    // =========================================================================
+
     match /whitelist/{email} {
       allow read: if (isAuthenticated() && userEmail() == email) ||
         (isSystemAdmin() && hasAcceptedActiveDisclaimer());
@@ -296,6 +452,7 @@ service cloud.firestore {
         hasAcceptedActiveDisclaimer() &&
         !('isOwner' in request.resource.data && request.resource.data.isOwner == true) &&
         request.resource.data.role in ['sampler', 'lab_admin', 'system_admin'] &&
+        (!('active' in request.resource.data) || request.resource.data.active is bool) &&
         (
           request.resource.data.role != 'lab_admin' ||
           ('assignedLab' in request.resource.data && isValidKnownLab(request.resource.data.assignedLab))
@@ -303,6 +460,7 @@ service cloud.firestore {
       allow update: if isSystemAdmin() &&
         hasAcceptedActiveDisclaimer() &&
         request.resource.data.role in ['sampler', 'lab_admin', 'system_admin'] &&
+        (!('active' in request.resource.data) || request.resource.data.active is bool) &&
         (
           request.resource.data.role != 'lab_admin' ||
           ('assignedLab' in request.resource.data && isValidKnownLab(request.resource.data.assignedLab))
@@ -313,6 +471,7 @@ service cloud.firestore {
             request.resource.data.role == 'system_admin' &&
             'isOwner' in request.resource.data &&
             request.resource.data.isOwner == true &&
+            (!('active' in request.resource.data) || request.resource.data.active == true) &&
             (
               !('canAccessMatrix' in resource.data && resource.data.canAccessMatrix == true) ||
               ('canAccessMatrix' in request.resource.data && request.resource.data.canAccessMatrix == true)
@@ -329,7 +488,6 @@ service cloud.firestore {
         !('isOwner' in resource.data && resource.data.isOwner == true);
     }
 
-    // Users Profile Metadata Collection:
     match /users/{userId} {
       allow read: if isAuthenticated() && (
         request.auth.uid == userId ||
@@ -338,7 +496,7 @@ service cloud.firestore {
       allow write: if (isSystemAdmin() && hasAcceptedActiveDisclaimer()) || (
         isAuthenticated() &&
         request.auth.uid == userId &&
-        hasWhitelistDoc() &&
+        isValidWhitelistRole() &&
         request.resource.data.role == whitelistData().role &&
         (
           !('assignedLab' in request.resource.data) ||
@@ -348,26 +506,96 @@ service cloud.firestore {
       );
     }
 
-    // Sanitized Public Map Projection Collection (PII-free public map feed for Guests):
+    // =========================================================================
+    // 7. Atomic Sample Series Counters (`sample_counters/{prefix}`)
+    //    - Initialized ONCE strictly by System Admin.
+    //    - Incremented by +1 ONLY atomically with creating the exact matching sample doc!
+    // =========================================================================
+
+    match /sample_counters/{prefix} {
+      allow read: if isSamplerOrAbove() &&
+        hasAcceptedActiveDisclaimer() &&
+        prefix in ['B', 'P', 'A'];
+
+      // One-time secure initialization by System Admin ONLY
+      allow create: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        prefix in ['B', 'P', 'A'] &&
+        request.resource.data.keys().hasOnly([
+          'prefix',
+          'lastNumber',
+          'lastSampleId',
+          'lastInternalId',
+          'updatedAt',
+          'updatedByUid'
+        ]) &&
+        request.resource.data.prefix == prefix &&
+        request.resource.data.lastNumber is int &&
+        request.resource.data.lastNumber >= 0 &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.updatedByUid == request.auth.uid;
+
+      // Atomic +1 increment bound 1-to-1 to a brand-new sample created in the SAME transaction
+      allow update: if isSamplerOrAbove() &&
+        hasAcceptedActiveDisclaimer() &&
+        prefix in ['B', 'P', 'A'] &&
+        request.resource.data.keys().hasOnly([
+          'prefix',
+          'lastNumber',
+          'lastSampleId',
+          'lastInternalId',
+          'updatedAt',
+          'updatedByUid'
+        ]) &&
+        request.resource.data.prefix == prefix &&
+        request.resource.data.lastNumber is int &&
+        request.resource.data.lastNumber == resource.data.lastNumber + 1 &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.updatedByUid == request.auth.uid &&
+        request.resource.data.lastSampleId is string &&
+        request.resource.data.lastSampleId.size() > 0 &&
+        isValidSeriesInternalId(prefix, request.resource.data.lastNumber, request.resource.data.lastInternalId) &&
+        !exists(/databases/$(database)/documents/samples/$(request.resource.data.lastSampleId)) &&
+        existsAfter(/databases/$(database)/documents/samples/$(request.resource.data.lastSampleId)) &&
+        getAfter(/databases/$(database)/documents/samples/$(request.resource.data.lastSampleId)).data.internalId == request.resource.data.lastInternalId &&
+        getAfter(/databases/$(database)/documents/samples/$(request.resource.data.lastSampleId)).data.createdByUid == request.auth.uid &&
+        expectedSeriesPrefix(getAfter(/databases/$(database)/documents/samples/$(request.resource.data.lastSampleId)).data.pathogen) == prefix;
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 8. Sanitized Public Map Projection Collection (`public_map_samples/{sampleId}`)
+    // =========================================================================
+
     match /public_map_samples/{sampleId} {
       allow read: if true;
       allow create: if isSamplerOrAbove() &&
         hasAcceptedActiveDisclaimer() &&
-        isValidPublicMapSamplePayload(request.resource.data) && (
+        isValidPublicMapSamplePayload(request.resource.data) &&
+        existsAfter(/databases/$(database)/documents/samples/$(sampleId)) &&
+        matchesSourceSampleForPublicMap(
+          request.resource.data,
+          getAfter(/databases/$(database)/documents/samples/$(sampleId)).data
+        ) && (
           isSystemAdmin() ||
+          isLabManagerForLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab) ||
           (
-            existsAfter(/databases/$(database)/documents/samples/$(sampleId)) && (
-              isLabManagerForLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab) ||
-              request.resource.data.results.size() == 0
-            )
+            // A sampler can ONLY create the initial empty public map projection in the EXACT transaction creating their own new sample!
+            !exists(/databases/$(database)/documents/samples/$(sampleId)) &&
+            getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.createdByUid == request.auth.uid &&
+            request.resource.data.results.size() == 0
           )
         );
       allow update: if hasAcceptedActiveDisclaimer() &&
-        isValidPublicMapSamplePayload(request.resource.data) && (
-          isSystemAdmin() || (
-            existsAfter(/databases/$(database)/documents/samples/$(sampleId)) &&
-            isLabManagerForLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab)
-          )
+        isValidPublicMapSamplePayload(request.resource.data) &&
+        existsAfter(/databases/$(database)/documents/samples/$(sampleId)) &&
+        matchesSourceSampleForPublicMap(
+          request.resource.data,
+          getAfter(/databases/$(database)/documents/samples/$(sampleId)).data
+        ) && (
+          isSystemAdmin() ||
+          isLabManagerForLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab)
         );
       allow delete: if hasAcceptedActiveDisclaimer() && (
         isSystemAdmin() || (
@@ -377,20 +605,62 @@ service cloud.firestore {
       );
     }
 
-    // Full Samples Collection (Restricted strictly to authenticated whitelisted users who accepted disclaimer):
+    // =========================================================================
+    // 9. Samples Collection (`/samples/{sampleId}`)
+    //    - Strict role, ownership, co-sampler, and lab separation on READ.
+    //    - Internal lab fields (`fieldTrials`, `history`, `testServerMeta`,
+    //      `lastLockToken`, `editSource`, `isolates`) are forbidden on new
+    //      samples and stripped to `/sample_lab_internal/{sampleId}`.
+    // =========================================================================
+
     match /samples/{sampleId} {
-      allow read: if isSamplerOrAbove() && hasAcceptedActiveDisclaimer();
+      allow read: if canReadSampleData(resource.data);
+
       allow create: if isSamplerOrAbove() &&
         hasAcceptedActiveDisclaimer() &&
+        hasValidAtomicCounterAllocation(sampleId, request.resource.data) &&
+        // Block storing internal lab fields directly on `samples`
+        !request.resource.data.keys().hasAny([
+          'fieldTrials',
+          'history',
+          'testServerMeta',
+          'lastLockToken',
+          'editSource',
+          'isolates'
+        ]) &&
         request.resource.data.isArchived == false &&
-        (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == null || request.resource.data.createdByUid == request.auth.uid) &&
-        (!('createdByEmail' in request.resource.data) || request.resource.data.createdByEmail == null || request.resource.data.createdByEmail == userEmail()) &&
-        (!('additionalCollectorEmail' in request.resource.data) || request.resource.data.additionalCollectorEmail == null || request.resource.data.additionalCollectorEmail == '' || (request.resource.data.additionalCollectorEmail is string && request.resource.data.additionalCollectorEmail.lower().matches('^[a-z0-9._%+-]+@gmail\\.com$'))) &&
-        (!('results' in request.resource.data) || (request.resource.data.results is list && request.resource.data.results.size() == 0)) &&
-        (!('fieldTrials' in request.resource.data) || (request.resource.data.fieldTrials is list && request.resource.data.fieldTrials.size() == 0)) &&
+        'lab' in request.resource.data &&
+        isValidKnownLab(request.resource.data.lab) &&
+        'createdByUid' in request.resource.data &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        'createdByEmail' in request.resource.data &&
+        request.resource.data.createdByEmail == userEmail() &&
+        (
+          !('additionalCollectorEmail' in request.resource.data) ||
+          request.resource.data.additionalCollectorEmail == '' ||
+          (
+            request.resource.data.additionalCollectorEmail is string &&
+            request.resource.data.additionalCollectorEmail == request.resource.data.additionalCollectorEmail.lower() &&
+            request.resource.data.additionalCollectorEmail.matches('^[a-z0-9._%+-]+@gmail\\.com$')
+          )
+        ) &&
+        request.resource.data.results is list &&
+        request.resource.data.results.size() == 0 &&
+        (!('resultsRevision' in request.resource.data) || request.resource.data.resultsRevision == 0) &&
         (isSystemAdmin() || request.resource.data.status == 'ממתינה לאישור קבלה במעבדה');
+
       allow update: if hasAcceptedActiveDisclaimer() &&
-        passesLabLockCoordination(resource.data) &&
+        passesSampleUpdateLockCoordination(sampleId, resource.data) &&
+        // `internalId` can NEVER be altered on an existing sample
+        request.resource.data.internalId == resource.data.internalId &&
+        // New internal lab fields cannot be added onto `samples` (must go to `sample_lab_internal`; removal via migration is allowed for System Admin)
+        !request.resource.data.keys().hasAny([
+          'fieldTrials',
+          'history',
+          'testServerMeta',
+          'lastLockToken',
+          'editSource'
+        ]) &&
         (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['additionalCollectorEmail']) ||
           !('additionalCollectorEmail' in request.resource.data) ||
@@ -398,17 +668,8 @@ service cloud.firestore {
           request.resource.data.additionalCollectorEmail == '' ||
           (
             request.resource.data.additionalCollectorEmail is string &&
-            request.resource.data.additionalCollectorEmail.lower().matches('^[a-z0-9._%+-]+@gmail\\.com$')
-          )
-        ) &&
-        // Append-only history trail enforcement
-        (
-          !('history' in resource.data) ||
-          !(resource.data.history is list) ||
-          (
-            'history' in request.resource.data &&
-            request.resource.data.history is list &&
-            request.resource.data.history.size() >= resource.data.history.size()
+            request.resource.data.additionalCollectorEmail == request.resource.data.additionalCollectorEmail.lower() &&
+            request.resource.data.additionalCollectorEmail.matches('^[a-z0-9._%+-]+@gmail\\.com$')
           )
         ) &&
         // Optimistic concurrency: updating `results` must increment `resultsRevision` by +1
@@ -424,7 +685,12 @@ service cloud.firestore {
             ) + 1
           )
         ) && (
-          isSystemAdmin() || (
+          (
+            isSystemAdmin() &&
+            'lab' in request.resource.data &&
+            isValidKnownLab(request.resource.data.lab)
+          ) || (
+            // Lab Manager can ONLY update samples assigned to THEIR lab (NEVER samples they created/shared in ANOTHER lab!)
             isLabManagerForLab(resource.data.lab) &&
             request.resource.data.lab == resource.data.lab &&
             request.resource.data.diff(resource.data).affectedKeys()
@@ -432,21 +698,81 @@ service cloud.firestore {
                 'status',
                 'labStatus',
                 'results',
-                'fieldTrials',
-                'history',
                 'isArchived',
-                'isolates',
-                'resultsRevision',
-                'testServerMeta',
-                'lastLockToken',
-                'editSource'
+                'resultsRevision'
               ])
           )
         );
+
       allow delete: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
     }
 
-    // Lab Edit Locks Collection (1 lock document per lab: 'bar_ilan' | 'eden')
+    // =========================================================================
+    // 10. Protected Lab-Internal Sample Metadata (`sample_lab_internal/{sampleId}`)
+    //     - Readable & writable ONLY by System Admin or the assigned Lab Manager!
+    //     - NEVER readable by field samplers or managers of other labs!
+    // =========================================================================
+
+    match /sample_lab_internal/{sampleId} {
+      allow read: if hasAcceptedActiveDisclaimer() && (
+        isSystemAdmin() ||
+        isLabManagerForLab(resource.data.lab)
+      );
+
+      allow create: if hasAcceptedActiveDisclaimer() &&
+        request.resource.data.sampleId == sampleId &&
+        'lab' in request.resource.data &&
+        isValidKnownLab(request.resource.data.lab) &&
+        existsAfter(/databases/$(database)/documents/samples/$(sampleId)) &&
+        normalizeLab(request.resource.data.lab) == normalizeLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab) && (
+          isSystemAdmin() ||
+          isLabManagerForLab(request.resource.data.lab) ||
+          // Allow initial empty internal companion doc creation atomically when a sampler creates a brand-new sample
+          (
+            isSamplerOrAbove() &&
+            !exists(/databases/$(database)/documents/samples/$(sampleId)) &&
+            getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.createdByUid == request.auth.uid &&
+            request.resource.data.fieldTrials is list &&
+            request.resource.data.fieldTrials.size() == 0 &&
+            request.resource.data.cancelledResults is list &&
+            request.resource.data.cancelledResults.size() == 0 &&
+            request.resource.data.fullActiveResults is list &&
+            request.resource.data.fullActiveResults.size() == 0 &&
+            request.resource.data.isolates is list &&
+            request.resource.data.isolates.size() == 0 &&
+            request.resource.data.resultsRevision == 0 &&
+            request.resource.data.history is list &&
+            request.resource.data.history.size() <= 1
+          )
+        );
+
+      allow update: if hasAcceptedActiveDisclaimer() &&
+        request.resource.data.sampleId == sampleId &&
+        existsAfter(/databases/$(database)/documents/samples/$(sampleId)) &&
+        normalizeLab(request.resource.data.lab) == normalizeLab(getAfter(/databases/$(database)/documents/samples/$(sampleId)).data.lab) &&
+        // Append-only history enforcement on internal lab audit trail
+        (
+          !('history' in resource.data) ||
+          !(resource.data.history is list) ||
+          (
+            'history' in request.resource.data &&
+            request.resource.data.history is list &&
+            request.resource.data.history.size() >= resource.data.history.size()
+          )
+        ) && (
+          isSystemAdmin() || (
+            isLabManagerForLab(resource.data.lab) &&
+            normalizeLab(request.resource.data.lab) == normalizeLab(resource.data.lab)
+          )
+        );
+
+      allow delete: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
+    }
+
+    // =========================================================================
+    // 11. Lab Matrix Locks, Rounds, Save Batches & Lab Audit Events
+    // =========================================================================
+
     match /lab_locks/{labKey} {
       allow read: if hasAcceptedActiveDisclaimer() &&
         labKey in ['bar_ilan', 'eden'] &&
@@ -484,7 +810,6 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Lab Test Rounds Collection
     match /lab_test_rounds/{roundId} {
       allow read: if hasAcceptedActiveDisclaimer() &&
         canUseLabMatrix() &&
@@ -493,6 +818,7 @@ service cloud.firestore {
         canUseLabMatrix() &&
         request.resource.data.labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(request.resource.data.labKey) &&
+        request.resource.data.createdByUid == request.auth.uid &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.updatedAt == request.time;
       allow update: if hasAcceptedActiveDisclaimer() &&
@@ -503,21 +829,21 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Lab Save Batches Collection
     match /lab_save_batches/{batchId} {
       allow read: if hasAcceptedActiveDisclaimer() &&
         isAuthorizedForLabKey(resource.data.labKey);
       allow create: if hasAcceptedActiveDisclaimer() &&
         request.resource.data.labKey in ['bar_ilan', 'eden'] &&
         isAuthorizedForLabKey(request.resource.data.labKey) &&
+        request.resource.data.actorUid == request.auth.uid &&
         request.resource.data.serverTimestamp == request.time;
       allow update: if hasAcceptedActiveDisclaimer() &&
         isAuthorizedForLabKey(resource.data.labKey) &&
-        request.resource.data.labKey == resource.data.labKey;
+        request.resource.data.labKey == resource.data.labKey &&
+        request.resource.data.actorUid == resource.data.actorUid;
       allow delete: if false;
     }
 
-    // Lab Audit Events Collection
     match /lab_audit_events/{eventId} {
       allow read: if hasAcceptedActiveDisclaimer() &&
         isAuthorizedForLabKey(resource.data.labKey);
@@ -534,7 +860,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Activity Logs (Immutable system log with verified identity & server timestamp on all events):
+    // =========================================================================
+    // 12. Activity Logs & Guidelines CMS Collections
+    // =========================================================================
+
     match /activity_logs/{logId} {
       allow create: if isAuthenticated() && isRegisteredWhitelistedUser() && (
         (
@@ -568,7 +897,6 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Guidelines CMS Collections (only 'published' doc & individual media items are public; drafts/revisions/audit restricted to System Admin):
     match /guidelines/{documentId} {
       allow read: if documentId == 'published' || (isSystemAdmin() && hasAcceptedActiveDisclaimer());
       allow write: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
@@ -586,6 +914,14 @@ service cloud.firestore {
 
     match /guidelines_audit/{auditId} {
       allow read, write: if isSystemAdmin() && hasAcceptedActiveDisclaimer();
+    }
+
+    // Active Ruleset Stage Verification Sentinel (Data-Plane Propagation Probe — Zero Data Stored)
+    match /__rules_probe/{probeId} {
+      allow get: if isSystemAdmin() &&
+        hasAcceptedActiveDisclaimer() &&
+        probeId == 'HARDENED_PROD_V1';
+      allow list, write: if false;
     }
   }
 }

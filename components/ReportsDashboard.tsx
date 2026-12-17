@@ -112,11 +112,13 @@ const LAB_OPTIONS = [
 ];
 
 export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, results }) => {
-    const { isSystemAdmin, canAccessReports } = useAuth();
+    const { isSystemAdmin, isLabManager, assignedLab, canAccessReports } = useAuth();
     const { activeDisclaimer } = useDisclaimer();
 
-    // 1. Filters State
-    const [selectedLab, setSelectedLab] = useState('כל המעבדות');
+    // 1. Filters State (System Admin can view 'כל המעבדות'; Lab Manager is strictly scoped to their assignedLab!)
+    const [selectedLab, setSelectedLab] = useState(() =>
+        isLabManager && assignedLab ? assignedLab : 'כל המעבדות'
+    );
     const [selectedPathogen, setSelectedPathogen] = useState('ALL');
     const [selectedCrop, setSelectedCrop] = useState('ALL');
     const [selectedFracFilter, setSelectedFracFilter] = useState('ALL');
@@ -130,10 +132,16 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
     ]);
     const [activeSheetId, setActiveSheetId] = useState<string>('1');
 
-    // Available filter options from non-archived samples
+    // Available filter options from non-archived samples strictly scoped to the user's lab permission
     const nonArchivedSamples = useMemo(
-        () => samples.filter((s) => !s.isArchived),
-        [samples]
+        () =>
+            samples.filter((s) => {
+                if (s.isArchived) return false;
+                if (isSystemAdmin) return true;
+                if (isLabManager && assignedLab) return isSameLab(s.lab, assignedLab);
+                return false;
+            }),
+        [samples, isSystemAdmin, isLabManager, assignedLab]
     );
 
     const availablePathogens = useMemo(
@@ -210,8 +218,12 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
         });
     }, [nonArchivedSamples, selectedLab, selectedPathogen, selectedCrop, dateRange, selectedFracFilter]);
 
+    const defaultLabOption = isLabManager && assignedLab ? assignedLab : 'כל המעבדות';
+    const availableLabOptions =
+        isLabManager && assignedLab ? [assignedLab] : LAB_OPTIONS;
+
     const hasActiveFilters =
-        selectedLab !== 'כל המעבדות' ||
+        selectedLab !== defaultLabOption ||
         selectedPathogen !== 'ALL' ||
         selectedCrop !== 'ALL' ||
         selectedFracFilter !== 'ALL' ||
@@ -219,7 +231,7 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
         Boolean(dateRange.end);
 
     const resetAllFilters = () => {
-        setSelectedLab('כל המעבדות');
+        setSelectedLab(defaultLabOption);
         setSelectedPathogen('ALL');
         setSelectedCrop('ALL');
         setSelectedFracFilter('ALL');
@@ -597,9 +609,18 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
         try {
             const timestamp = new Date().toISOString();
 
-            // 1. Fetch Samples
-            const samplesSnap = await getDocs(collection(db, 'samples'));
+            // 1. Fetch Samples & Protected Internal Lab Companion Docs
+            const [samplesSnap, sampleLabInternalSnap, sampleCountersSnap, publicMapSnap] =
+                await Promise.all([
+                    getDocs(collection(db, 'samples')),
+                    getDocs(collection(db, 'sample_lab_internal')),
+                    getDocs(collection(db, 'sample_counters')),
+                    getDocs(collection(db, 'public_map_samples')),
+                ]);
             const samplesData = samplesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const sampleLabInternalData = sampleLabInternalSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const sampleCountersData = sampleCountersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const publicMapSamplesData = publicMapSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
             // 2. Fetch Users
             const usersSnap = await getDocs(collection(db, 'users'));
@@ -611,11 +632,14 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
 
             const backupData = {
                 metadata: {
-                    version: '1.0',
+                    version: '2.0',
                     exportDate: timestamp,
                     exportedBy: 'admin'
                 },
                 samples: samplesData,
+                sample_lab_internal: sampleLabInternalData,
+                sample_counters: sampleCountersData,
+                public_map_samples: publicMapSamplesData,
                 users: usersData,
                 whitelist: whitelistData
             };
@@ -686,11 +710,12 @@ export const ReportsDashboard: React.FC<ReportsDashboardProps> = ({ samples, res
                     <div className="space-y-1.5">
                         <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">מעבדה קולטת</label>
                         <select
-                            value={selectedLab}
+                            value={isLabManager && assignedLab ? assignedLab : selectedLab}
                             onChange={(e) => setSelectedLab(e.target.value)}
-                            className="input-clean w-full text-sm py-2"
+                            disabled={Boolean(isLabManager && assignedLab)}
+                            className="input-clean w-full text-sm py-2 disabled:opacity-75"
                         >
-                            {LAB_OPTIONS.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                            {availableLabOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                         </select>
                     </div>
 

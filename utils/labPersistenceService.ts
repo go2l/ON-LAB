@@ -24,6 +24,7 @@ import {
   PlannedMatrixColumn,
   ResistanceCategory,
   Sample,
+  SampleLabInternalDoc,
   SampleEvent,
   SampleStatus,
   SavedTestDelta,
@@ -39,7 +40,15 @@ import {
 import { getActiveSensitivityTests, normalizeDosageString, normalizeUnit } from './matrixEngine';
 import { logActivity } from './logging';
 import { IS_LOCAL_TEST_SANDBOX } from './devTestSandbox';
+import { IS_EMERGENCY_SINGLE_DOC_MODE } from './emergencyRollbackMode';
 import { syncPublicMapSampleInTx } from './publicMapSync';
+import {
+  SAMPLE_LAB_INTERNAL_COLLECTION,
+  buildSampleLabInternalPayload,
+  buildSamplerVisibleResults,
+  mergeSampleWithInternalDoc,
+  syncSampleLabInternalInTx,
+} from './sampleLabInternalSync';
 
 export interface MatrixSaveOperation {
   sampleId: string;
@@ -333,9 +342,14 @@ export async function registerSampleSubIsolate(params: {
 
   const lockRef = doc(db, 'lab_locks', labKey);
   const sampleRef = doc(db, 'samples', params.sampleId);
+  const internalRef = doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, params.sampleId);
 
   await runTransaction(db, async (tx) => {
-    const lockSnap = await tx.get(lockRef);
+    const [lockSnap, sampleSnap, internalSnap] = await Promise.all([
+      tx.get(lockRef),
+      tx.get(sampleRef),
+      IS_EMERGENCY_SINGLE_DOC_MODE ? Promise.resolve(null) : tx.get(internalRef),
+    ]);
     if (!lockSnap.exists()) throw new Error('נדרשת נעילת עריכה פעילה להוספת תבדיד.');
     const lock = lockSnap.data() as LabEditLock;
     if (
@@ -347,9 +361,13 @@ export async function registerSampleSubIsolate(params: {
       throw new Error('נעילת העריכה אינה תקפה עוד.');
     }
 
-    const sampleSnap = await tx.get(sampleRef);
     if (!sampleSnap.exists()) throw new Error('דגימת המקור לא נמצאה.');
-    const sample = { id: sampleSnap.id, ...sampleSnap.data() } as Sample;
+    const baseSample = { id: sampleSnap.id, ...sampleSnap.data() } as Sample;
+    const internalDoc = internalSnap?.exists()
+      ? (internalSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+      : null;
+    const sample = mergeSampleWithInternalDoc(baseSample, internalDoc);
+
     if (!isSameLab(sample.lab, canonicalLab)) {
       throw new Error('אין הרשאה להוסיף תבדיד לדגימה של מעבדה אחרת.');
     }
@@ -369,11 +387,20 @@ export async function registerSampleSubIsolate(params: {
       createdBy: params.actor.name || params.actor.email,
     };
 
-    tx.update(sampleRef, {
+    const nextInternal = buildSampleLabInternalPayload({
+      sampleId: sample.id,
+      internalId: sample.internalId,
+      lab: canonicalLab,
+      allResults: sample.results || [],
+      history: sample.history || [],
+      fieldTrials: sample.fieldTrials || [],
       isolates: [...existingIsolates, newIso],
+      resultsRevision: sample.resultsRevision ?? 0,
+      testServerMeta: sample.testServerMeta || {},
       lastLockToken: params.lockToken,
       editSource: 'MATRIX',
     });
+    syncSampleLabInternalInTx(tx, sample.id, nextInternal);
 
     const audId = generateId('aud');
     tx.set(doc(db, 'lab_audit_events', audId), {
@@ -411,10 +438,10 @@ async function verifyTxUserAuthorizedForLab(
   const emailKey = actor.email.trim().toLowerCase();
 
   const wlSnap = await tx.get(doc(db, 'whitelist', emailKey));
-  if (!wlSnap.exists()) {
+  if (!wlSnap.exists() || wlSnap.data()?.active === false) {
     throw new Error('השמירה נחסמה: הרשאת המשתמש שלך הוסרה מהמערכת.');
   }
-  const wl = wlSnap.data();
+  const wl = wlSnap.data()!;
   if (wl.role === 'system_admin') return;
   if (wl.role !== 'lab_admin' || !isSameLab(wl.assignedLab, canonicalLab)) {
     throw new Error('השמירה נחסמה: אינך משויך עוד למעבדה זו.');
@@ -528,12 +555,13 @@ export async function executeMatrixSaveBatch(params: {
   }
   const sampleIds = Array.from(opsBySample.keys());
 
-  // Firestore transaction max writes = 500.
-  // Each sample write = 1, each op audit = 1, plus 1 batch doc + 1 summary audit doc.
-  const totalEstimatedWrites = 2 + sampleIds.length + operations.length;
+  // Firestore transaction max writes = 500, and Firestore Rules max document-access budget per transaction = 20
+  // (4 cached auth/disclaimer/lock reads + 2 getAfter reads per distinct sample = max 7 distinct samples per tx).
+  const MAX_SAMPLES_PER_TX = 7;
+  const totalEstimatedWrites = 3 + sampleIds.length * 3 + operations.length;
 
   try {
-    if (totalEstimatedWrites <= 420) {
+    if (totalEstimatedWrites <= 420 && sampleIds.length <= MAX_SAMPLES_PER_TX) {
       // Single atomic Firestore transaction!
       const allDeltas: SavedTestDelta[] = [];
 
@@ -550,12 +578,22 @@ export async function executeMatrixSaveBatch(params: {
         }
 
         const sampleSnaps = new Map<string, Sample>();
+        const baseRevisions = new Map<string, number>();
         for (const sid of sampleIds) {
-          const sSnap = await tx.get(doc(db, 'samples', sid));
+          const [sSnap, iSnap] = await Promise.all([
+            tx.get(doc(db, 'samples', sid)),
+            IS_EMERGENCY_SINGLE_DOC_MODE
+              ? Promise.resolve(null)
+              : tx.get(doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, sid)),
+          ]);
           if (!sSnap.exists()) {
             throw new Error(`הדגימה (${sid}) לא נמצאה עוד במסד הנתונים.`);
           }
-          const sData = { id: sSnap.id, ...sSnap.data() } as Sample;
+          const baseData = { id: sSnap.id, ...sSnap.data() } as Sample;
+          const internalDoc = iSnap?.exists()
+            ? (iSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+            : null;
+          const sData = mergeSampleWithInternalDoc(baseData, internalDoc);
           if (!isSameLab(sData.lab, canonicalLab)) {
             throw new Error(
               `השמירה נחסמה: שיוך המעבדה של דגימה ${sData.internalId} שונה ואינו שייך עוד למעבדה זו.`
@@ -571,6 +609,7 @@ export async function executeMatrixSaveBatch(params: {
             throw conflictErr;
           }
           sampleSnaps.set(sid, sData);
+          baseRevisions.set(sid, baseData.resultsRevision ?? liveRev);
         }
 
         // NOW PREPARE ALL WRITES
@@ -891,15 +930,29 @@ export async function executeMatrixSaveBatch(params: {
               ? SampleStatus.RECEIVED_LAB
               : liveSample.status;
 
-          tx.update(doc(db, 'samples', sid), {
-            results: nextResults,
-            history: nextHistory,
-            status: nextSampleStatus,
-            resultsRevision: (liveSample.resultsRevision ?? 0) + 1,
-            testServerMeta: nextServerMeta,
-            lastLockToken: lockToken,
-            editSource: 'MATRIX',
-          });
+          const nextRev = (baseRevisions.get(sid) ?? liveSample.resultsRevision ?? 0) + 1;
+          syncSampleLabInternalInTx(
+            tx,
+            sid,
+            buildSampleLabInternalPayload({
+              sampleId: sid,
+              internalId: liveSample.internalId,
+              lab: canonicalLab,
+              allResults: nextResults,
+              history: nextHistory,
+              fieldTrials: liveSample.fieldTrials || [],
+              isolates: liveSample.isolates || [],
+              resultsRevision: nextRev,
+              testServerMeta: nextServerMeta,
+              lastLockToken: lockToken,
+              editSource: 'MATRIX',
+            }),
+            {
+              results: buildSamplerVisibleResults(nextResults),
+              status: nextSampleStatus,
+              resultsRevision: nextRev,
+            }
+          );
           syncPublicMapSampleInTx(tx, sid, {
             ...liveSample,
             results: nextResults,
@@ -993,8 +1046,11 @@ export async function executeMatrixSaveBatch(params: {
 
     for (const sid of sampleIds) {
       const sOps = opsBySample.get(sid)!;
-      const needed = 1 + sOps.length;
-      if (currentChunkSampleIds.length > 0 && currentChunkWrites + needed > 350) {
+      const needed = 3 + sOps.length;
+      if (
+        currentChunkSampleIds.length > 0 &&
+        (currentChunkWrites + needed > 350 || currentChunkSampleIds.length >= MAX_SAMPLES_PER_TX)
+      ) {
         chunks.push(currentChunkSampleIds);
         currentChunkSampleIds = [];
         currentChunkWrites = 0;
@@ -1052,14 +1108,25 @@ export async function executeMatrixSaveBatch(params: {
         if (bData.completedChunkIndices.includes(cIdx)) return;
 
         const sMap = new Map<string, Sample>();
+        const chunkBaseRevs = new Map<string, number>();
         for (const sid of chunkSids) {
-          const sSnap = await tx.get(doc(db, 'samples', sid));
+          const [sSnap, iSnap] = await Promise.all([
+            tx.get(doc(db, 'samples', sid)),
+            IS_EMERGENCY_SINGLE_DOC_MODE
+              ? Promise.resolve(null)
+              : tx.get(doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, sid)),
+          ]);
           if (!sSnap.exists()) throw new Error(`הדגימה ${sid} לא נמצאה.`);
-          const sData = { id: sSnap.id, ...sSnap.data() } as Sample;
+          const baseData = { id: sSnap.id, ...sSnap.data() } as Sample;
+          const internalDoc = iSnap?.exists()
+            ? (iSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+            : null;
+          const sData = mergeSampleWithInternalDoc(baseData, internalDoc);
           if (!isSameLab(sData.lab, canonicalLab)) {
             throw new Error(`דגימה ${sData.internalId} אינה משויכת עוד למעבדה.`);
           }
           sMap.set(sid, sData);
+          chunkBaseRevs.set(sid, baseData.resultsRevision ?? sData.resultsRevision ?? 0);
         }
 
         const chunkDeltas: SavedTestDelta[] = [];
@@ -1272,14 +1339,28 @@ export async function executeMatrixSaveBatch(params: {
             }
           }
 
-          tx.update(doc(db, 'samples', sid), {
-            results: nextResults,
-            history: nextHistory,
-            resultsRevision: (liveSample.resultsRevision ?? 0) + 1,
-            testServerMeta: nextServerMeta,
-            lastLockToken: lockToken,
-            editSource: 'MATRIX',
-          });
+          const nextChunkRev = (chunkBaseRevs.get(sid) ?? liveSample.resultsRevision ?? 0) + 1;
+          syncSampleLabInternalInTx(
+            tx,
+            sid,
+            buildSampleLabInternalPayload({
+              sampleId: sid,
+              internalId: liveSample.internalId,
+              lab: canonicalLab,
+              allResults: nextResults,
+              history: nextHistory,
+              fieldTrials: liveSample.fieldTrials || [],
+              isolates: liveSample.isolates || [],
+              resultsRevision: nextChunkRev,
+              testServerMeta: nextServerMeta,
+              lastLockToken: lockToken,
+              editSource: 'MATRIX',
+            }),
+            {
+              results: buildSamplerVisibleResults(nextResults),
+              resultsRevision: nextChunkRev,
+            }
+          );
           syncPublicMapSampleInTx(tx, sid, {
             ...liveSample,
             results: nextResults,
@@ -1458,14 +1539,23 @@ export async function checkOneStepRollbackEligibility(params: {
   // Verify none of the affected tests changed since `latestBatch`
   const sampleIds = Array.from(new Set(latestBatch.deltas.map((d) => d.sampleId)));
   for (const sid of sampleIds) {
-    const sSnap = await getDoc(doc(db, 'samples', sid));
+    const [sSnap, iSnap] = await Promise.all([
+      getDoc(doc(db, 'samples', sid)),
+      IS_EMERGENCY_SINGLE_DOC_MODE
+        ? Promise.resolve(null)
+        : getDoc(doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, sid)),
+    ]);
     if (!sSnap.exists()) {
       return {
         canRollback: false,
         blockReason: `אחת הדגימות שהשתתפו בשמירה האחרונה נמחקה מהמערכת — לא ניתן לבצע שחזור חלקי.`,
       };
     }
-    const sData = { id: sSnap.id, ...sSnap.data() } as Sample;
+    const baseData = { id: sSnap.id, ...sSnap.data() } as Sample;
+    const internalDoc = iSnap?.exists()
+      ? (iSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+      : null;
+    const sData = mergeSampleWithInternalDoc(baseData, internalDoc);
     if (!isSameLab(sData.lab, canonicalLab)) {
       return {
         canRollback: false,
@@ -1579,16 +1669,27 @@ export async function executeOneStepRollback(params: {
     const sampleIds = Array.from(deltasBySample.keys());
 
     const sampleSnaps = new Map<string, Sample>();
+    const rbkBaseRevs = new Map<string, number>();
     for (const sid of sampleIds) {
-      const sSnap = await tx.get(doc(db, 'samples', sid));
+      const [sSnap, iSnap] = await Promise.all([
+        tx.get(doc(db, 'samples', sid)),
+        IS_EMERGENCY_SINGLE_DOC_MODE
+          ? Promise.resolve(null)
+          : tx.get(doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, sid)),
+      ]);
       if (!sSnap.exists()) {
         throw new Error('דגימה שהושפעה מהשמירה אינה קיימת עוד — השחזור נחסם.');
       }
-      const sData = { id: sSnap.id, ...sSnap.data() } as Sample;
+      const baseData = { id: sSnap.id, ...sSnap.data() } as Sample;
+      const internalDoc = iSnap?.exists()
+        ? (iSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+        : null;
+      const sData = mergeSampleWithInternalDoc(baseData, internalDoc);
       if (!isSameLab(sData.lab, canonicalLab)) {
         throw new Error(`שיוך המעבדה של דגימה ${sData.internalId} שונה מאז השמירה.`);
       }
       sampleSnaps.set(sid, sData);
+      rbkBaseRevs.set(sid, baseData.resultsRevision ?? sData.resultsRevision ?? 0);
     }
 
     const rollbackDeltas: SavedTestDelta[] = [];
@@ -1821,15 +1922,29 @@ export async function executeOneStepRollback(params: {
           ? SampleStatus.RESULTS_ENTERED
           : SampleStatus.RECEIVED_LAB;
 
-      tx.update(doc(db, 'samples', sid), {
-        results: nextResults,
-        history: nextHistory,
-        status: nextSampleStatus,
-        resultsRevision: (liveSample.resultsRevision ?? 0) + 1,
-        testServerMeta: nextServerMeta,
-        lastLockToken: lockToken,
-        editSource: 'MATRIX',
-      });
+      const nextRbkRev = (rbkBaseRevs.get(sid) ?? liveSample.resultsRevision ?? 0) + 1;
+      syncSampleLabInternalInTx(
+        tx,
+        sid,
+        buildSampleLabInternalPayload({
+          sampleId: sid,
+          internalId: liveSample.internalId,
+          lab: canonicalLab,
+          allResults: nextResults,
+          history: nextHistory,
+          fieldTrials: liveSample.fieldTrials || [],
+          isolates: liveSample.isolates || [],
+          resultsRevision: nextRbkRev,
+          testServerMeta: nextServerMeta,
+          lastLockToken: lockToken,
+          editSource: 'MATRIX',
+        }),
+        {
+          results: buildSamplerVisibleResults(nextResults),
+          status: nextSampleStatus,
+          resultsRevision: nextRbkRev,
+        }
+      );
       syncPublicMapSampleInTx(tx, sid, {
         ...liveSample,
         results: nextResults,
@@ -1950,10 +2065,22 @@ export async function abortAndRevertPartialBatch(params: {
     }
 
     const sMap = new Map<string, Sample>();
+    const abortBaseRevs = new Map<string, number>();
     for (const sid of deltasBySample.keys()) {
-      const sSnap = await tx.get(doc(db, 'samples', sid));
+      const [sSnap, iSnap] = await Promise.all([
+        tx.get(doc(db, 'samples', sid)),
+        IS_EMERGENCY_SINGLE_DOC_MODE
+          ? Promise.resolve(null)
+          : tx.get(doc(db, SAMPLE_LAB_INTERNAL_COLLECTION, sid)),
+      ]);
       if (sSnap.exists()) {
-        sMap.set(sid, { id: sSnap.id, ...sSnap.data() } as Sample);
+        const baseData = { id: sSnap.id, ...sSnap.data() } as Sample;
+        const internalDoc = iSnap?.exists()
+          ? (iSnap.data() as SampleLabInternalDoc & { fullActiveResults?: SensitivityTest[] })
+          : null;
+        const merged = mergeSampleWithInternalDoc(baseData, internalDoc);
+        sMap.set(sid, merged);
+        abortBaseRevs.set(sid, baseData.resultsRevision ?? merged.resultsRevision ?? 0);
       }
     }
 
@@ -1979,12 +2106,28 @@ export async function abortAndRevertPartialBatch(params: {
           };
         }
       }
-      tx.update(doc(db, 'samples', sid), {
-        results: nextResults,
-        resultsRevision: (liveSample.resultsRevision ?? 0) + 1,
-        lastLockToken: params.lockToken,
-        editSource: 'MATRIX',
-      });
+      const nextAbortRev = (abortBaseRevs.get(sid) ?? liveSample.resultsRevision ?? 0) + 1;
+      syncSampleLabInternalInTx(
+        tx,
+        sid,
+        buildSampleLabInternalPayload({
+          sampleId: sid,
+          internalId: liveSample.internalId,
+          lab: canonicalLab,
+          allResults: nextResults,
+          history: liveSample.history || [],
+          fieldTrials: liveSample.fieldTrials || [],
+          isolates: liveSample.isolates || [],
+          resultsRevision: nextAbortRev,
+          testServerMeta: liveSample.testServerMeta || {},
+          lastLockToken: params.lockToken,
+          editSource: 'MATRIX',
+        }),
+        {
+          results: buildSamplerVisibleResults(nextResults),
+          resultsRevision: nextAbortRev,
+        }
+      );
       syncPublicMapSampleInTx(tx, sid, {
         ...liveSample,
         results: nextResults,

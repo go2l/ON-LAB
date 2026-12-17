@@ -9,8 +9,27 @@ import {
     getSandboxState,
     subscribeSandbox,
 } from '../utils/devTestSandbox';
+import { IS_EMERGENCY_SINGLE_DOC_MODE } from '../utils/emergencyRollbackMode';
 
 export type UserRole = 'sampler' | 'lab_admin' | 'system_admin' | null;
+
+function parseStrictWhitelistRole(rawRole: unknown): UserRole {
+    if (rawRole === 'sampler' || rawRole === 'lab_admin' || rawRole === 'system_admin') {
+        return rawRole;
+    }
+    return null;
+}
+
+function isGoogleVerifiedFirebaseUser(currentUser: User): boolean {
+    if (!currentUser.email || !currentUser.emailVerified) {
+        return false;
+    }
+    // Verify Google sign-in provider (in Emulator / Production)
+    const hasGoogleProvider =
+        Array.isArray(currentUser.providerData) &&
+        currentUser.providerData.some((p) => p && p.providerId === 'google.com');
+    return hasGoogleProvider;
+}
 
 interface AuthContextType {
     user: User | null;
@@ -28,29 +47,29 @@ interface AuthContextType {
     isAdmin: boolean;
     /** True for lab managers restricted to a specific assignedLab */
     isLabManager: boolean;
-    /** True for users allowed into the Lab Monitor route (system_admin or lab_admin) */
+    /** True for users allowed into the Lab Monitor route (system_admin, or lab_admin WITH a valid assignedLab) */
     canAccessLabMonitor: boolean;
-    /** True for users allowed into Reports & Maps export route (system_admin or lab_admin; blocked for field samplers) */
+    /** True for users allowed into Reports & Maps export route (system_admin, or lab_admin WITH a valid assignedLab) */
     canAccessReports: boolean;
     /** True for authenticated users allowed to submit field samples and view sample lists (sampler, lab_admin, system_admin) */
     isSampler: boolean;
     /** True strictly when the user's role is 'sampler' (field sampler only) */
     isFieldSampler: boolean;
-    /** Checks whether a sample belongs to (or is shared with) the currently authenticated user */
+    /** Checks whether a sample was created by or explicitly shared (`additionalCollectorEmail`) with the current user */
     isOwnSample: (
         sample?: Pick<
             Sample,
-            'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+            'createdByUid' | 'additionalCollectorEmail'
         > | null
     ) => boolean;
-    /** Checks whether the current user is allowed to see a sample in SampleList */
+    /** Checks whether the current user is allowed to see a sample in SampleList (matches Firestore Rules 1-to-1) */
     canViewSampleInList: (
         sample?: Pick<
             Sample,
-            'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+            'lab' | 'createdByUid' | 'additionalCollectorEmail'
         > | null
     ) => boolean;
-    /** Checks whether the current user is authorized to view/edit a sample in Lab Monitor */
+    /** Checks whether the current user is authorized to view/edit a sample in Lab Monitor (strictly assignedLab or system_admin) */
     canManageSample: (sample?: Pick<Sample, 'lab'> | null) => boolean;
 }
 
@@ -85,6 +104,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [canAccessLabMatrix, setCanAccessLabMatrix] = useState<boolean>(false);
     const [loading, setLoading] = useState(true);
 
+    const resetAuthState = () => {
+        setRole(null);
+        setAssignedLab(null);
+        setFullName(null);
+        setIsOwner(false);
+        setCanAccessLabMatrix(false);
+    };
+
     useEffect(() => {
         if (IS_LOCAL_TEST_SANDBOX) {
             const syncFromSandbox = () => {
@@ -92,35 +119,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const cu = s.currentUser;
                 if (!cu) {
                     setUser(null);
-                    setRole(null);
-                    setAssignedLab(null);
-                    setFullName(null);
-                    setIsOwner(false);
-                    setCanAccessLabMatrix(false);
+                    resetAuthState();
                     setLoading(false);
                     return;
                 }
                 const emailKey = cu.email.trim().toLowerCase();
-                const wl = s.whitelist[emailKey];
-                if (!wl) {
+                const wl = s.whitelist[emailKey] as any;
+                const strictRole = wl && wl.active !== false ? parseStrictWhitelistRole(wl.role) : null;
+                if (!wl || !strictRole) {
                     setUser(null);
-                    setRole(null);
-                    setAssignedLab(null);
-                    setFullName(null);
-                    setIsOwner(false);
-                    setCanAccessLabMatrix(false);
+                    resetAuthState();
                     setLoading(false);
                     return;
                 }
-                const effectiveRole: UserRole = wl.role || 'sampler';
                 const effectiveLab: LabIdentifier | null =
-                    effectiveRole === 'lab_admin' ? normalizeLabName(wl.assignedLab) : null;
+                    strictRole === 'lab_admin' ? normalizeLabName(wl.assignedLab) : null;
                 setUser(cu as unknown as User);
-                setRole(effectiveRole);
+                setRole(strictRole);
                 setAssignedLab(effectiveLab);
                 setFullName(wl.fullName || cu.displayName || null);
                 setIsOwner(Boolean(wl.isOwner));
-                setCanAccessLabMatrix(Boolean(wl.canAccessMatrix));
+                setCanAccessLabMatrix(
+                    Boolean(wl.canAccessMatrix) && (strictRole === 'system_admin' || Boolean(effectiveLab))
+                );
                 setLoading(false);
             };
             syncFromSandbox();
@@ -141,46 +162,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             if (!currentUser) {
                 setUser(null);
-                setRole(null);
-                setAssignedLab(null);
-                setFullName(null);
-                setIsOwner(false);
-                setCanAccessLabMatrix(false);
+                resetAuthState();
                 setLoading(false);
                 return;
             }
 
-            if (!currentUser.email) {
+            // Fail-closed: require verified email and Google sign-in provider
+            if (!isGoogleVerifiedFirebaseUser(currentUser)) {
+                console.warn('Rejected non-Google or unverified auth session:', currentUser.email);
+                alert('ההתחברות מותרת באמצעות חשבון Google מאומת בלבד.');
                 await signOut(auth);
                 setUser(null);
-                setRole(null);
-                setAssignedLab(null);
-                setFullName(null);
-                setIsOwner(false);
-                setCanAccessLabMatrix(false);
+                resetAuthState();
                 setLoading(false);
                 return;
             }
 
-            const emailKey = currentUser.email.trim().toLowerCase();
+            const emailKey = currentUser.email!.trim().toLowerCase();
             let isFirstSnapshot = true;
 
             whitelistUnsubscribe = onSnapshot(
                 doc(db, 'whitelist', emailKey),
                 async (whitelistSnap) => {
-                    if (!whitelistSnap.exists()) {
+                    const whitelistData = whitelistSnap.exists() ? whitelistSnap.data() : null;
+                    const isExplicitlyInactive = Boolean(whitelistData && whitelistData.active === false);
+                    const strictRole =
+                        whitelistData && !isExplicitlyInactive
+                            ? parseStrictWhitelistRole(whitelistData.role)
+                            : null;
+
+                    if (!whitelistSnap.exists() || !strictRole) {
                         if (isFirstSnapshot) {
-                            console.warn('User not in whitelist:', emailKey);
-                            alert(`הגישה נדחתה: הכתובת ${emailKey} אינה מורשית במערכת. יש לפנות למנהל המערכת.`);
+                            console.warn('User not authorized or invalid role in whitelist:', emailKey);
+                            alert(
+                                !whitelistSnap.exists() || isExplicitlyInactive
+                                    ? `הגישה נדחתה: הכתובת ${emailKey} אינה מורשית במערכת. יש לפנות למנהל המערכת.`
+                                    : `הגישה נדחתה: הגדרת התפקיד עבור ${emailKey} אינה תקינה. יש לפנות למנהל המערכת.`
+                            );
                             await signOut(auth);
                             setUser(null);
                         }
-                        // If removed while session is open, revoke role/lab immediately so open screens block saves cleanly
-                        setRole(null);
-                        setAssignedLab(null);
-                        setFullName(null);
-                        setIsOwner(false);
-                        setCanAccessLabMatrix(false);
+                        // If removed/deactivated while session is open, revoke role/lab immediately so listeners disconnect & open screens block saves
+                        resetAuthState();
                         setLoading(false);
                         isFirstSnapshot = false;
                         return;
@@ -188,18 +211,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
                     setUser(currentUser);
 
-                    const whitelistData = whitelistSnap.data();
-                    const effectiveRole: UserRole = (whitelistData.role as UserRole) || 'sampler';
                     const effectiveLab: LabIdentifier | null =
-                        effectiveRole === 'lab_admin'
-                            ? normalizeLabName(whitelistData.assignedLab)
+                        strictRole === 'lab_admin'
+                            ? normalizeLabName(whitelistData!.assignedLab)
                             : null;
 
-                    setRole(effectiveRole);
+                    setRole(strictRole);
                     setAssignedLab(effectiveLab);
-                    setFullName(whitelistData.fullName || null);
-                    setIsOwner(whitelistData.isOwner === true);
-                    setCanAccessLabMatrix(whitelistData.canAccessMatrix === true);
+                    setFullName(whitelistData!.fullName || null);
+                    setIsOwner(whitelistData!.isOwner === true);
+                    setCanAccessLabMatrix(
+                        whitelistData!.canAccessMatrix === true &&
+                            (strictRole === 'system_admin' || Boolean(effectiveLab))
+                    );
 
                     // Sync user metadata profile on initial login or change (non-blocking)
                     try {
@@ -207,14 +231,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         const userDoc = await getDoc(userDocRef);
                         const storedRole = userDoc.exists() ? userDoc.data().role : undefined;
                         const storedLab = userDoc.exists() ? (userDoc.data().assignedLab ?? null) : undefined;
-                        const whitelistLab = whitelistData.assignedLab ?? null;
+                        const whitelistLab = whitelistData!.assignedLab ?? null;
 
-                        if (!userDoc.exists() || storedRole !== effectiveRole || storedLab !== whitelistLab) {
+                        if (!userDoc.exists() || storedRole !== strictRole || storedLab !== whitelistLab) {
                             await setDoc(
                                 userDocRef,
                                 {
                                     email: currentUser.email,
-                                    role: effectiveRole,
+                                    role: strictRole,
                                     assignedLab: whitelistLab,
                                     lastLogin: new Date().toISOString(),
                                 },
@@ -235,11 +259,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         await signOut(auth);
                         setUser(null);
                     }
-                    setRole(null);
-                    setAssignedLab(null);
-                    setFullName(null);
-                    setIsOwner(false);
-                    setCanAccessLabMatrix(false);
+                    resetAuthState();
                     setLoading(false);
                     isFirstSnapshot = false;
                 }
@@ -254,10 +274,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const isSystemAdmin = role === 'system_admin';
     const isLabManager = role === 'lab_admin';
-    const canAccessLabMonitor = isSystemAdmin || isLabManager;
-    const canAccessReports = isSystemAdmin || isLabManager;
+    const hasValidAssignedLab = isLabManager && Boolean(assignedLab);
+    // Fail-closed: a lab_admin with missing/invalid assignedLab gets NO lab monitor or lab reports access!
+    const canAccessLabMonitor = isSystemAdmin || hasValidAssignedLab;
+    const canAccessReports = isSystemAdmin || hasValidAssignedLab;
     const isFieldSampler = role === 'sampler';
-    const isSampler = role === 'sampler' || role === 'lab_admin' || role === 'system_admin';
+    // In Emergency Single-Doc Rollback Mode (`HARDENED_ROLLBACK_V1`), private `samples` access is temporarily
+    // restricted strictly to `system_admin` and assigned `lab_admin` so merged internal lab fields never leak to samplers.
+    const isSampler = IS_EMERGENCY_SINGLE_DOC_MODE
+        ? isSystemAdmin || hasValidAssignedLab
+        : role === 'sampler' || role === 'lab_admin' || role === 'system_admin';
 
     const userEmailLower = user?.email ? user.email.trim().toLowerCase() : '';
     const userUid = user?.uid || '';
@@ -266,25 +292,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         (
             sample?: Pick<
                 Sample,
-                'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
+                'createdByUid' | 'additionalCollectorEmail'
             > | null
         ): boolean => {
-            if (!sample || !user) return false;
+            if (!sample || !user || !isSampler) return false;
             if (userUid && sample.createdByUid && sample.createdByUid === userUid) {
-                return true;
-            }
-            if (
-                userEmailLower &&
-                sample.createdByEmail &&
-                sample.createdByEmail.trim().toLowerCase() === userEmailLower
-            ) {
-                return true;
-            }
-            if (
-                userEmailLower &&
-                sample.collectorEmail &&
-                sample.collectorEmail.trim().toLowerCase() === userEmailLower
-            ) {
                 return true;
             }
             if (
@@ -296,22 +308,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
             return false;
         },
-        [user, userUid, userEmailLower]
-    );
-
-    const canViewSampleInList = useCallback(
-        (
-            sample?: Pick<
-                Sample,
-                'createdByUid' | 'createdByEmail' | 'collectorEmail' | 'additionalCollectorEmail'
-            > | null
-        ): boolean => {
-            if (!sample || !user) return false;
-            if (isSystemAdmin || isLabManager) return true;
-            if (isFieldSampler) return isOwnSample(sample);
-            return false;
-        },
-        [user, isSystemAdmin, isLabManager, isFieldSampler, isOwnSample]
+        [user, isSampler, userUid, userEmailLower]
     );
 
     const canManageSample = useCallback(
@@ -324,6 +321,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return false;
         },
         [isSystemAdmin, isLabManager, assignedLab]
+    );
+
+    const canViewSampleInList = useCallback(
+        (
+            sample?: Pick<
+                Sample,
+                'lab' | 'createdByUid' | 'additionalCollectorEmail'
+            > | null
+        ): boolean => {
+            if (!sample || !user || !isSampler) return false;
+            if (isSystemAdmin) return true;
+            if (IS_EMERGENCY_SINGLE_DOC_MODE) {
+                return canManageSample(sample);
+            }
+            if (isLabManager) {
+                // Updated Permission Table #6: Lab Manager in SampleList sees:
+                // (1) samples sent to their assignedLab, OR (2) samples they created, OR (3) samples shared with them!
+                return canManageSample(sample) || isOwnSample(sample);
+            }
+            if (isFieldSampler) {
+                // Updated Permission Table #7: Regular Sampler sees ONLY samples they created OR samples shared with them!
+                return isOwnSample(sample);
+            }
+            return false;
+        },
+        [user, isSampler, isSystemAdmin, isLabManager, isFieldSampler, canManageSample, isOwnSample]
     );
 
     const value: AuthContextType = {
